@@ -298,35 +298,44 @@ export const getHistoryHargaItemController = async (req: Request, res: Response)
     try {
         const [rows] = await connKopsas.query<RowDataPacket[]>(
             `SELECT
-                p.id_transaksi AS no_transaksi,
-                p.tanggal AS tanggal,
-                pd.harga AS harga_beli,
-                (
-                    SELECT h.harga_jual
-                    FROM harga_item h
-                    WHERE h.kd_item = pd.kd_item
-                      AND DATE(h.tanggal) <= DATE(p.tanggal)
-                    ORDER BY h.tanggal DESC
+                h.tanggal AS tanggal,
+                h.harga_beli AS harga_beli,
+                h.harga_jual AS harga_jual,
+                COALESCE((
+                    SELECT COALESCE(p.nama_supplier, s.nama)
+                    FROM pembelian p
+                    INNER JOIN pembelian_detail pd ON pd.id_transaksi = p.id_transaksi
+                    LEFT JOIN supplier s ON s.kode = p.kd_supplier
+                    WHERE pd.kd_item = h.kd_item
+                      AND DATE(p.tanggal) = DATE(h.tanggal)
+                    ORDER BY p.tanggal DESC, p.id_transaksi DESC
                     LIMIT 1
-                ) AS harga_jual,
-                COALESCE(p.nama_supplier, s.nama, '-') AS supplier
-            FROM pembelian p
-            INNER JOIN pembelian_detail pd ON pd.id_transaksi = p.id_transaksi
-            LEFT JOIN supplier s ON s.kode = p.kd_supplier
-            WHERE pd.kd_item = ?
-            ORDER BY p.tanggal DESC, p.id_transaksi DESC`,
+                ), '-') AS supplier
+            FROM harga_item h
+            WHERE h.kd_item = ?
+            ORDER BY h.tanggal ASC`,
             [kode]
         );
 
-        const historyHarga = rows.map((row) => ({
-            no_transaksi: row.no_transaksi,
-            tanggal: row.tanggal,
-            harga_beli: Number(row.harga_beli),
-            harga_jual: row.harga_jual !== null ? Number(row.harga_jual) : null,
-            supplier: row.supplier,
-        }));
+        // Hanya ambil baris saat harga beli / harga jual berubah dari sebelumnya
+        const historyHarga: { tanggal: any; harga_beli: number; harga_jual: number | null; supplier: string }[] = [];
 
-        res.status(200).json({ data: historyHarga });
+        for (const row of rows) {
+            const hargaBeli = Number(row.harga_beli);
+            const hargaJual = row.harga_jual !== null ? Number(row.harga_jual) : null;
+            const last = historyHarga[historyHarga.length - 1];
+
+            if (last && last.harga_beli === hargaBeli && last.harga_jual === hargaJual) continue;
+
+            historyHarga.push({
+                tanggal: row.tanggal,
+                harga_beli: hargaBeli,
+                harga_jual: hargaJual,
+                supplier: row.supplier,
+            });
+        }
+
+        res.status(200).json({ data: historyHarga.reverse() });
     } catch (error) {
         console.error(error);
         res.status(500).json({ message: 'Terjadi kesalahan pada server' });
