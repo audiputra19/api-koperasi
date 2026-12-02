@@ -288,6 +288,51 @@ export const deleteItemController = async (req: Request, res: Response) => {
     }
 }
 
+export const getHistoryHargaItemController = async (req: Request, res: Response) => {
+    const { kode } = req.body;
+
+    if (!kode) {
+        return res.status(400).json({ message: 'kode wajib diisi' });
+    }
+
+    try {
+        const [rows] = await connKopsas.query<RowDataPacket[]>(
+            `SELECT
+                p.id_transaksi AS no_transaksi,
+                p.tanggal AS tanggal,
+                pd.harga AS harga_beli,
+                (
+                    SELECT h.harga_jual
+                    FROM harga_item h
+                    WHERE h.kd_item = pd.kd_item
+                      AND DATE(h.tanggal) <= DATE(p.tanggal)
+                    ORDER BY h.tanggal DESC
+                    LIMIT 1
+                ) AS harga_jual,
+                COALESCE(p.nama_supplier, s.nama, '-') AS supplier
+            FROM pembelian p
+            INNER JOIN pembelian_detail pd ON pd.id_transaksi = p.id_transaksi
+            LEFT JOIN supplier s ON s.kode = p.kd_supplier
+            WHERE pd.kd_item = ?
+            ORDER BY p.tanggal DESC, p.id_transaksi DESC`,
+            [kode]
+        );
+
+        const historyHarga = rows.map((row) => ({
+            no_transaksi: row.no_transaksi,
+            tanggal: row.tanggal,
+            harga_beli: Number(row.harga_beli),
+            harga_jual: row.harga_jual !== null ? Number(row.harga_jual) : null,
+            supplier: row.supplier,
+        }));
+
+        res.status(200).json({ data: historyHarga });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ message: 'Terjadi kesalahan pada server' });
+    }
+}
+
 export const getStockItemController = async (req: Request, res: Response) => {
     const { kode, tanggal_awal, tanggal_akhir } = req.body;
 
