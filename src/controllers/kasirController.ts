@@ -55,8 +55,11 @@ export const inputKasirController = async (req: Request, res: Response) => {
             return res.status(400).json({ message: "Pelanggan tidak dapat melakukan pembayaran kredit" });
         }
 
-        const startOfMonth = moment().tz("Asia/Jakarta").startOf("month").format("YYYY-MM-DD HH:mm:ss");
-        const endOfMonth = moment().tz("Asia/Jakarta").endOf("month").format("YYYY-MM-DD HH:mm:ss");
+        // periode limit belanja: tanggal 21 s/d tanggal 20 bulan berikutnya
+        const hariIni = moment().tz("Asia/Jakarta");
+        const awalPeriode = (hariIni.date() >= 21 ? hariIni.clone() : hariIni.clone().subtract(1, "month")).date(21).startOf("day");
+        const startOfMonth = awalPeriode.format("YYYY-MM-DD HH:mm:ss");
+        const endOfMonth = awalPeriode.clone().add(1, "month").date(20).endOf("day").format("YYYY-MM-DD HH:mm:ss");
 
         const [rowJumlahBelanjaBulanan] = await connection.query(
             `SELECT SUM(kasir.total) AS total
@@ -161,8 +164,11 @@ export const updateKasirController = async (req: Request, res: Response) => {
             return res.status(400).json({ message: "Pelanggan tidak dapat melakukan pembayaran kredit" });
         }
 
-        const startOfMonth = moment().tz("Asia/Jakarta").startOf("month").format("YYYY-MM-DD HH:mm:ss");
-        const endOfMonth = moment().tz("Asia/Jakarta").endOf("month").format("YYYY-MM-DD HH:mm:ss");
+        // periode limit belanja: tanggal 21 s/d tanggal 20 bulan berikutnya
+        const hariIni = moment().tz("Asia/Jakarta");
+        const awalPeriode = (hariIni.date() >= 21 ? hariIni.clone() : hariIni.clone().subtract(1, "month")).date(21).startOf("day");
+        const startOfMonth = awalPeriode.format("YYYY-MM-DD HH:mm:ss");
+        const endOfMonth = awalPeriode.clone().add(1, "month").date(20).endOf("day").format("YYYY-MM-DD HH:mm:ss");
 
         const [rowJumlahBelanjaBulanan] = await connection.query(
             `SELECT SUM(kasir.total) AS total
