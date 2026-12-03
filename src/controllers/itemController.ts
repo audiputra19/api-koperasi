@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import connKopsas from "../config/db/kopsas";
 import { RowDataPacket } from "mysql2";
+import { PoolConnection } from "mysql2/promise";
 import { Items } from "../interfaces/items";
 import moment from "moment-timezone";
 
@@ -112,88 +113,112 @@ export const inputItemController = async (req: Request, res: Response) => {
     }
 }
 
-const syncStokDariKartuStok = async () => {
-    const connection = await connKopsas.getConnection();
+// Sesuaikan items.stok dengan kartu stok (SON terakhir + pembelian - penjualan).
+// Dijalankan di dalam transaksi milik pemanggil (pakai READ COMMITTED agar membaca data terbaru). kodeItem diisi = hanya item itu yang dihitung (cepat),
+// kosong = semua item.
+export const syncStokDariKartuStok = async (connection: PoolConnection, kodeItem?: string[]) => {
+    const filterItem = (kolom: string) => kodeItem ? `AND ${kolom} IN (?)` : '';
+    const paramItem = kodeItem ? [kodeItem, kodeItem, kodeItem, kodeItem] : [];
 
-    try {
-        await connection.beginTransaction();
+    // kunci baris item dulu (tunggu pembelian/SON/hapus yang sedang berjalan selesai), baru baca kartu stok,
+    // supaya stok dan kartu stok yang dibaca sama-sama terbaru
+    const [itemRows] = await connection.query<RowDataPacket[]>(
+        `SELECT kode, stok FROM items WHERE 1 = 1 ${filterItem('kode')} FOR UPDATE`,
+        kodeItem ? [kodeItem] : []
+    );
 
-        const [movements] = await connection.query<RowDataPacket[]>(
-            `SELECT m.kd_item, m.masuk, m.keluar, m.saldo_son
-            FROM (
-                SELECT pd.kd_item, p.tanggal, pd.jumlah AS masuk, 0 AS keluar,
-                    NULL AS saldo_son, 1 AS urut
-                FROM pembelian_detail pd
-                JOIN pembelian p ON p.id_transaksi = pd.id_transaksi
-                UNION ALL
-                SELECT kd.kd_item, k.tanggal, 0, kd.jumlah, NULL, 2
-                FROM kasir_detail kd
-                JOIN kasir k ON k.id_transaksi = kd.id_transaksi
-                UNION ALL
-                SELECT sd.kd_item, s.tanggal, 0, 0, sd.stok_fisik, 3
-                FROM son_detail sd
-                JOIN son s ON s.id_son = sd.id_son
-            ) m
-            JOIN (
-                SELECT sd.kd_item, MAX(s.tanggal) AS last_son
-                FROM son_detail sd
-                JOIN son s ON s.id_son = sd.id_son
-                GROUP BY sd.kd_item
-            ) ls ON ls.kd_item = m.kd_item
-            WHERE m.tanggal >= ls.last_son
-            ORDER BY m.kd_item, m.tanggal, m.urut`
-        );
+    const [movements] = await connection.query<RowDataPacket[]>(
+        `SELECT m.kd_item, m.masuk, m.keluar, m.saldo_son
+        FROM (
+            SELECT pd.kd_item, p.tanggal, pd.jumlah AS masuk, 0 AS keluar,
+                NULL AS saldo_son, 1 AS urut
+            FROM pembelian_detail pd
+            JOIN pembelian p ON p.id_transaksi = pd.id_transaksi
+            WHERE 1 = 1 ${filterItem('pd.kd_item')}
+            UNION ALL
+            SELECT kd.kd_item, k.tanggal, 0, kd.jumlah, NULL, 2
+            FROM kasir_detail kd
+            JOIN kasir k ON k.id_transaksi = kd.id_transaksi
+            WHERE 1 = 1 ${filterItem('kd.kd_item')}
+            UNION ALL
+            SELECT sd.kd_item, s.tanggal, 0, 0, sd.stok_fisik, 3
+            FROM son_detail sd
+            JOIN son s ON s.id_son = sd.id_son
+            WHERE 1 = 1 ${filterItem('sd.kd_item')}
+        ) m
+        JOIN (
+            SELECT sd.kd_item, MAX(s.tanggal) AS last_son
+            FROM son_detail sd
+            JOIN son s ON s.id_son = sd.id_son
+            WHERE 1 = 1 ${filterItem('sd.kd_item')}
+            GROUP BY sd.kd_item
+        ) ls ON ls.kd_item = m.kd_item
+        WHERE m.tanggal >= ls.last_son
+        ORDER BY m.kd_item, m.tanggal, m.urut`,
+        paramItem
+    );
 
-        // Hitung saldo per item; hanya item yang punya SON yang dianggap valid
-        const computed = new Map<string, { saldo: number; hasSon: boolean }>();
+    // Hitung saldo per item; hanya item yang punya SON yang dianggap valid
+    const computed = new Map<string, { saldo: number; hasSon: boolean }>();
 
-        for (const row of movements) {
-            const kode = row.kd_item as string;
-            const state = computed.get(kode) ?? { saldo: 0, hasSon: false };
+    for (const row of movements) {
+        const kode = row.kd_item as string;
+        const state = computed.get(kode) ?? { saldo: 0, hasSon: false };
 
-            if (row.saldo_son !== null) {
-                state.saldo = Number(row.saldo_son);   // reset sesuai SON
-                state.hasSon = true;
-            } else {
-                state.saldo += Number(row.masuk) - Number(row.keluar);
-            }
-            computed.set(kode, state);
+        if (row.saldo_son !== null) {
+            state.saldo = Number(row.saldo_son);   // reset sesuai SON
+            state.hasSon = true;
+        } else {
+            state.saldo += Number(row.masuk) - Number(row.keluar);
         }
+        computed.set(kode, state);
+    }
 
-        const [itemRows] = await connection.query<RowDataPacket[]>(
-            `SELECT kode, stok FROM items`
-        );
+    for (const item of itemRows) {
+        const state = computed.get(item.kode);
+        if (!state || !state.hasSon) continue;   // tanpa SON: jangan disentuh
 
-        for (const item of itemRows) {
-            const state = computed.get(item.kode);
-            if (!state || !state.hasSon) continue;   // tanpa SON: jangan disentuh
-
-            const delta = state.saldo - Number(item.stok);
-            if (delta !== 0) {
-                // console.warn(`Koreksi stok ${item.kode}: ${item.stok} -> ${state.saldo}`);
-                await connection.query(
-                    `UPDATE items SET stok = stok + ? WHERE kode = ?`,
-                    [delta, item.kode]
-                );
-            }
+        const delta = state.saldo - Number(item.stok);
+        if (delta !== 0) {
+            // console.warn(`Koreksi stok ${item.kode}: ${item.stok} -> ${state.saldo}`);
+            await connection.query(
+                `UPDATE items SET stok = stok + ? WHERE kode = ?`,
+                [delta, item.kode]
+            );
         }
-
-        await connection.commit();
-    } catch (error) {
-        await connection.rollback();
-        throw error;
-    } finally {
-        connection.release();
     }
 };
 
 export const getItemController = async (req: Request, res: Response) => {
+    const { sync } = req.body ?? {};
 
     try {
-        try {
-            await syncStokDariKartuStok();
-        } catch (syncError) {
-            console.error('syncStokDariKartuStok error:', syncError);
+        // sinkron stok semua item itu berat, jadi hanya dijalankan kalau diminta (menu Daftar Item & Input SON).
+        // Input kasir menyinkronkan item di keranjang saja, saat transaksi disimpan (kasirController).
+        if (sync) {
+            const connection = await connKopsas.getConnection();
+            let lockDidapat = false;
+            try {
+                // pakai antrean yang sama dengan input kasir agar tidak bentrok saat kasir menyimpan
+                const [rowLock] = await connection.query<RowDataPacket[]>(
+                    `SELECT GET_LOCK('kopsa_input_kasir', 10) AS dapat`
+                );
+                lockDidapat = Number(rowLock[0]?.dapat) === 1;
+                if (lockDidapat) {
+                    await connection.query(`SET TRANSACTION ISOLATION LEVEL READ COMMITTED`);
+                    await connection.beginTransaction();
+                    await syncStokDariKartuStok(connection);
+                    await connection.commit();
+                }
+            } catch (syncError) {
+                await connection.rollback();
+                console.error('syncStokDariKartuStok error:', syncError);
+            } finally {
+                if (lockDidapat) {
+                    await connection.query(`SELECT RELEASE_LOCK('kopsa_input_kasir')`).catch(() => {});
+                }
+                connection.release();
+            }
         }
 
         const [rows] = await connKopsas.query<RowDataPacket[]>(
@@ -211,13 +236,13 @@ export const getItemController = async (req: Request, res: Response) => {
                 h.harga_jual AS hargaJual
             FROM items i
             LEFT JOIN (
-                SELECT kd_item, harga_beli, harga_jual
-                FROM harga_item
-                WHERE (kd_item, tanggal) IN (
-                    SELECT kd_item, MAX(tanggal)
+                SELECT hi.kd_item, hi.harga_beli, hi.harga_jual
+                FROM harga_item hi
+                JOIN (
+                    SELECT kd_item, MAX(tanggal) AS tanggal
                     FROM harga_item
                     GROUP BY kd_item
-                )
+                ) hm ON hm.kd_item = hi.kd_item AND hm.tanggal = hi.tanggal
             ) h ON h.kd_item = i.kode
             WHERE i.status <> '2'
             ORDER BY i.kode ASC`

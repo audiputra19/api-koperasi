@@ -13,12 +13,12 @@ const connPayroll =
     database: process.env.DB_NAME_PAYROLL,
     timezone: '+07:00',
     waitForConnections: true,
-    connectionLimit: 2,
+    connectionLimit: 5,
     queueLimit: 0,
     enableKeepAlive: true,
     keepAliveInitialDelay: 10000,
     idleTimeout: 60000,
-    maxIdle: 1,
+    maxIdle: 2,
 })
 
 global.__connPayroll = connPayroll
