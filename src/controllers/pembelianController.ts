@@ -1,14 +1,16 @@
 import { Request, Response } from "express";
 import connKopsas from "../config/db/kopsas";
 import { RowDataPacket } from "mysql2";
+import { PoolConnection } from "mysql2/promise";
 import moment from "moment-timezone";
 import { Pembelian, PembelianDetail } from "../interfaces/pembelian";
 
 interface MaxCodeRow extends RowDataPacket {
     maxCode: number | null;
 }
-const generateIdTransaction = async () => {
-    const [rows] = await connKopsas.query<MaxCodeRow[]>(
+// pakai koneksi transaksi + named lock pemanggil agar nomor tidak dobel saat simpan bersamaan
+const generateIdTransaction = async (connection: PoolConnection) => {
+    const [rows] = await connection.query<MaxCodeRow[]>(
         `SELECT MAX(CAST(LEFT(id_transaksi, 4) AS UNSIGNED)) AS maxCode FROM pembelian`
     );
 
@@ -28,16 +30,39 @@ export const inputPembelianController = async (req: Request, res: Response) => {
     const { dataPembelian, dataSupplier, total, metode, startDate, userBuat } = req.body;
 
     const connection = await connKopsas.getConnection();
+    let lockDidapat = false;
 
     try {
+        // antrekan input pembelian satu per satu: nomor transaksi & cek dobel tidak saling mendahului
+        const [rowLock] = await connection.query<RowDataPacket[]>(
+            `SELECT GET_LOCK('kopsa_input_pembelian', 10) AS dapat`
+        );
+        lockDidapat = Number(rowLock[0]?.dapat) === 1;
+        if (!lockDidapat) {
+            return res.status(503).json({ message: "Server sedang sibuk, pembelian belum tersimpan. Silakan tekan Simpan lagi." });
+        }
+
         await connection.beginTransaction();
 
-        if (dataPembelian.length === 0) {
+        // pembelian yang sama (kirim ulang karena koneksi putus / tombol ditekan lagi) tidak disimpan dua kali.
+        // tanggal = waktu dari form (sampai detik, dibuat saat form dikosongkan), jadi kirim ulang selalu sama.
+        const [rowSudahAda] = await connection.query<RowDataPacket[]>(
+            `SELECT id_transaksi FROM pembelian
+            WHERE kd_supplier = ? AND tanggal = ? AND total = ?
+            LIMIT 1`,
+            [dataSupplier?.kodeSupplier, startDate, total]
+        );
+        if (rowSudahAda.length > 0) {
+            await connection.rollback();
+            return res.status(200).json({ message: `Pembelian sudah tersimpan (No. ${rowSudahAda[0].id_transaksi})` });
+        }
+
+        if (!dataPembelian || dataPembelian.length === 0) {
             await connection.rollback();
             return res.status(400).json({ message: "Item belum dipilih" });
         }
 
-        const idTransaction = await generateIdTransaction();
+        const idTransaction = await generateIdTransaction(connection);
         await connection.query<RowDataPacket[]>(
             `INSERT INTO pembelian 
             (id_transaksi, tanggal, kd_supplier, nama_supplier, total, user_buat, metode)
@@ -62,12 +87,15 @@ export const inputPembelianController = async (req: Request, res: Response) => {
         }
 
         await connection.commit();
-        res.status(200).json({ message: 'Transaksi berhasil disimpan' });
+        res.status(200).json({ message: `Transaksi berhasil disimpan (No. ${idTransaction})` });
     } catch (error) {
         await connection.rollback();
         console.error(error);
         res.status(400).json({ message: 'Terjadi kesalahan pada server' });
     } finally {
+        if (lockDidapat) {
+            await connection.query(`SELECT RELEASE_LOCK('kopsa_input_pembelian')`).catch(() => {});
+        }
         connection.release();
     }
 }
