@@ -13,6 +13,7 @@ import dashboardRouter from "./routers/dashboardRoutes";
 import hakAksesRouter from "./routers/hakAksesRoutes";
 import sonRouter from "./routers/sonRoutes";
 import preOrderRouter from "./routers/preOrderRoutes";
+import pengaturanRouter from "./routers/pengaturanRoutes";
 
 const app = express();
 
@@ -37,6 +38,7 @@ app.use("/", dashboardRouter);
 app.use("/", hakAksesRouter);
 app.use("/", sonRouter);
 app.use("/", preOrderRouter);
+app.use("/", pengaturanRouter);
 
 app.get("/", (req: Request, res: Response) => {
     res.send("welcome");
