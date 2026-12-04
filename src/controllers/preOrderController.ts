@@ -3,7 +3,7 @@ import connKopsas from "../config/db/kopsas";
 import { ResultSetHeader, RowDataPacket } from "mysql2";
 import { PoolConnection } from "mysql2/promise";
 import moment from "moment-timezone";
-import { generateNomorDokumen } from "./kasirController";
+import { generateNomorDokumen, tambahKolomJikaBelumAda } from "./kasirController";
 
 // Pre order (marketplace):
 // 1. Admin/Kasir membuat pre order: judul, periode (mulai - selesai), daftar item,
@@ -62,6 +62,7 @@ export const siapkanTabelPreOrder = () => {
                 id_transaksi VARCHAR(50) NULL,
                 user_proses VARCHAR(255) NULL,
                 tanggal_proses DATETIME NULL,
+                user_input VARCHAR(255) NULL,
                 UNIQUE INDEX idx_pesanan_nomor (no_pesanan),
                 INDEX idx_pesanan_po (id_po, status),
                 INDEX idx_pesanan_pelanggan (kd_pelanggan)
@@ -80,6 +81,9 @@ export const siapkanTabelPreOrder = () => {
                 INDEX idx_pesanan_detail (id_pesanan)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
         );
+
+        // user_input = kasir/admin yang menginput pesanan atas nama anggota (kosong = diisi anggota sendiri)
+        await tambahKolomJikaBelumAda('pre_order_pesanan', 'user_input', 'VARCHAR(255) NULL AFTER tanggal_proses');
     })().catch((error) => {
         tabelPreOrderSiap = null;
         throw error;
@@ -559,6 +563,7 @@ export const getPesananPreOrderController = async (req: Request, res: Response) 
             idTransaksi: pesanan.id_transaksi,
             userProses: pesanan.user_proses,
             tanggalProses: pesanan.tanggal_proses,
+            userInput: pesanan.user_input,
             items: rowsDetail
                 .filter((detail) => detail.id_pesanan === pesanan.id_pesanan)
                 .map((detail) => ({
@@ -580,7 +585,7 @@ export const getPesananPreOrderController = async (req: Request, res: Response) 
 
 // anggota mengisi / mengubah pesanan (1 pesanan per anggota per pre order)
 export const inputPesananPreOrderController = async (req: Request, res: Response) => {
-    const { idPo, dataPelanggan, items, catatan } = req.body;
+    const { idPo, dataPelanggan, items, catatan, userInput } = req.body;
 
     if (!dataPelanggan?.kodePelanggan) {
         return res.status(400).json({ message: "Data anggota tidak ditemukan." });
@@ -715,9 +720,9 @@ export const inputPesananPreOrderController = async (req: Request, res: Response
 
             await connection.query(
                 `UPDATE pre_order_pesanan
-                SET total = ?, catatan = ?, tanggal_ubah = ?, nama_pelanggan = ?, sumber = ?
+                SET total = ?, catatan = ?, tanggal_ubah = ?, nama_pelanggan = ?, sumber = ?, user_input = ?
                 WHERE id_pesanan = ?`,
-                [total, catatanBersih, sekarang, dataPelanggan.namaPelanggan, dataPelanggan.sumberPelanggan, idPesanan]
+                [total, catatanBersih, sekarang, dataPelanggan.namaPelanggan, dataPelanggan.sumberPelanggan, userInput || null, idPesanan]
             );
             await connection.query(`DELETE FROM pre_order_pesanan_detail WHERE id_pesanan = ?`, [idPesanan]);
         } else {
@@ -725,9 +730,9 @@ export const inputPesananPreOrderController = async (req: Request, res: Response
 
             const [hasil] = await connection.query<ResultSetHeader>(
                 `INSERT INTO pre_order_pesanan
-                (no_pesanan, id_po, tanggal, kd_pelanggan, nama_pelanggan, sumber, total, catatan, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'menunggu')`,
-                [noPesanan, idPo, sekarang, dataPelanggan.kodePelanggan, dataPelanggan.namaPelanggan, dataPelanggan.sumberPelanggan, total, catatanBersih]
+                (no_pesanan, id_po, tanggal, kd_pelanggan, nama_pelanggan, sumber, total, catatan, status, user_input)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'menunggu', ?)`,
+                [noPesanan, idPo, sekarang, dataPelanggan.kodePelanggan, dataPelanggan.namaPelanggan, dataPelanggan.sumberPelanggan, total, catatanBersih, userInput || null]
             );
             idPesanan = hasil.insertId;
         }
