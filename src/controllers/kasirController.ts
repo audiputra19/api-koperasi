@@ -5,6 +5,7 @@ import { PoolConnection } from "mysql2/promise";
 import moment from "moment-timezone";
 import { Kasir, KasirDetail } from "../interfaces/kasir";
 import { syncStokDariKartuStok } from "./itemController";
+import { ambilHargaJual, siapkanTabelPreOrder } from "./preOrderController";
 
 interface MaxCodeRow extends RowDataPacket {
     maxCode: number | null;
@@ -27,6 +28,33 @@ const generateIdTransaction = async (connection: PoolConnection) => {
     return `${code}/KSR/KOPSA/${date}/${year}`;
 }
 
+// nomor dokumen marketplace, format sama dengan no. transaksi kasir, mis. 0001/ORD/KOPSA/12/26.
+// urutan mulai lagi dari 0001 tiap bulan. Pemanggil wajib memegang named lock (GET_LOCK) agar nomor tidak dobel.
+export const generateNomorDokumen = async (connection: PoolConnection, tabel: string, kolom: string, kode: string, tanggal?: string) => {
+    const waktu = tanggal ? moment.tz(tanggal, "YYYY-MM-DD HH:mm:ss", "Asia/Jakarta") : moment().tz("Asia/Jakarta");
+    const akhiran = `/${kode}/KOPSA/${waktu.format("MM")}/${waktu.format("YY")}`;
+
+    const [rows] = await connection.query<MaxCodeRow[]>(
+        `SELECT MAX(CAST(LEFT(${kolom}, 4) AS UNSIGNED)) AS maxCode FROM ${tabel} WHERE ${kolom} LIKE ?`,
+        [`%${akhiran}`]
+    );
+
+    const nextCode = Number(rows[0]?.maxCode ?? 0) + 1;
+    return `${nextCode.toString().padStart(4, '0')}${akhiran}`;
+}
+
+// tambah kolom kalau belum ada (tabel yang dibuat sebelum kolom itu ada)
+export const tambahKolomJikaBelumAda = async (tabel: string, kolom: string, definisi: string) => {
+    const [rows] = await connKopsas.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS ada FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
+        [tabel, kolom]
+    );
+    if (Number(rows[0]?.ada) === 0) {
+        await connKopsas.query(`ALTER TABLE ${tabel} ADD COLUMN ${kolom} ${definisi}`);
+    }
+}
+
 // tabel order belanja (marketplace) dibuat otomatis kalau belum ada
 let tabelOrderSiap: Promise<void> | null = null;
 const siapkanTabelOrder = () => {
@@ -34,6 +62,7 @@ const siapkanTabelOrder = () => {
         await connKopsas.query(
             `CREATE TABLE IF NOT EXISTS order_belanja (
                 id_order INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                no_order VARCHAR(30) NULL,
                 tanggal DATETIME NOT NULL,
                 kd_pelanggan VARCHAR(50) NOT NULL,
                 nama_pelanggan VARCHAR(255) NULL,
@@ -60,6 +89,34 @@ const siapkanTabelOrder = () => {
                 INDEX idx_order_detail (id_order)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
         );
+
+        // order lama (sebelum ada no_order) diberi nomor sesuai bulan ordernya
+        await tambahKolomJikaBelumAda('order_belanja', 'no_order', 'VARCHAR(30) NULL AFTER id_order');
+        const [rowsTanpaNomor] = await connKopsas.query<RowDataPacket[]>(
+            `SELECT id_order, tanggal FROM order_belanja WHERE no_order IS NULL ORDER BY id_order`
+        );
+        if (rowsTanpaNomor.length > 0) {
+            const connection = await connKopsas.getConnection();
+            try {
+                const [rowLock] = await connection.query<RowDataPacket[]>(`SELECT GET_LOCK('kopsa_input_order', 10) AS dapat`);
+                if (Number(rowLock[0]?.dapat) === 1) {
+                    try {
+                        for (const row of rowsTanpaNomor) {
+                            const tanggal = moment(row.tanggal).tz("Asia/Jakarta").format("YYYY-MM-DD HH:mm:ss");
+                            const noOrder = await generateNomorDokumen(connection, 'order_belanja', 'no_order', 'ORD', tanggal);
+                            await connection.query(
+                                `UPDATE order_belanja SET no_order = ? WHERE id_order = ? AND no_order IS NULL`,
+                                [noOrder, row.id_order]
+                            );
+                        }
+                    } finally {
+                        await connection.query(`SELECT RELEASE_LOCK('kopsa_input_order')`).catch(() => {});
+                    }
+                }
+            } finally {
+                connection.release();
+            }
+        }
     })().catch((error) => {
         tabelOrderSiap = null;
         throw error;
@@ -68,12 +125,20 @@ const siapkanTabelOrder = () => {
 }
 
 export const inputKasirController = async (req: Request, res: Response) => {
-    const { metode, userBuat, idOrder } = req.body;
+    const { metode, userBuat, idOrder, idPesananPo } = req.body;
     let { dataKasir, dataPelanggan, total, startDate } = req.body;
 
-    if (idOrder) {
+    // transaksi dari marketplace: order belanja atau pesanan pre order (isi transaksi diambil dari DB, bukan dari request)
+    const sumber = idOrder
+        ? { tabel: 'order_belanja', tabelDetail: 'order_belanja_detail', kolomId: 'id_order', kolomNo: 'no_order', id: idOrder, nama: 'Order' }
+        : idPesananPo
+            ? { tabel: 'pre_order_pesanan', tabelDetail: 'pre_order_pesanan_detail', kolomId: 'id_pesanan', kolomNo: 'no_pesanan', id: idPesananPo, nama: 'Pesanan pre order' }
+            : null;
+
+    if (sumber) {
         try {
-            await siapkanTabelOrder();
+            if (idOrder) await siapkanTabelOrder();
+            else await siapkanTabelPreOrder();
         } catch (error) {
             console.error(error);
             return res.status(400).json({ message: 'Terjadi kesalahan pada server, transaksi belum tersimpan' });
@@ -97,31 +162,31 @@ export const inputKasirController = async (req: Request, res: Response) => {
         await connection.query(`SET TRANSACTION ISOLATION LEVEL READ COMMITTED`);
         await connection.beginTransaction();
 
-        // acc order belanja: data transaksi diambil dari order (bukan dari request), tanggal = saat kasir acc
-        if (idOrder) {
+        // acc order belanja / pesanan pre order: data transaksi diambil dari DB (bukan dari request), tanggal = saat kasir acc
+        if (sumber) {
             const [rowOrder] = await connection.query<RowDataPacket[]>(
-                `SELECT * FROM order_belanja WHERE id_order = ? FOR UPDATE`,
-                [idOrder]
+                `SELECT * FROM ${sumber.tabel} WHERE ${sumber.kolomId} = ? FOR UPDATE`,
+                [sumber.id]
             );
             const order = rowOrder[0];
 
             if (!order) {
                 await connection.rollback();
-                return res.status(400).json({ message: "Order tidak ditemukan." });
+                return res.status(400).json({ message: `${sumber.nama} tidak ditemukan.` });
             }
             if (order.status === 'selesai') {
                 await connection.rollback();
-                return res.status(200).json({ message: `Order sudah diproses (No. ${order.id_transaksi})` });
+                return res.status(200).json({ message: `${sumber.nama} ${order[sumber.kolomNo] ?? ''} sudah diproses (No. Transaksi ${order.id_transaksi})` });
             }
             if (order.status === 'batal') {
                 await connection.rollback();
-                return res.status(400).json({ message: "Order sudah dibatalkan." });
+                return res.status(400).json({ message: `${sumber.nama} sudah dibatalkan.` });
             }
 
             const [rowDetailOrder] = await connection.query<RowDataPacket[]>(
                 `SELECT kd_item, nama_item, jenis, jumlah, satuan, harga
-                FROM order_belanja_detail WHERE id_order = ?`,
-                [idOrder]
+                FROM ${sumber.tabelDetail} WHERE ${sumber.kolomId} = ?`,
+                [sumber.id]
             );
 
             dataKasir = rowDetailOrder.map((item) => ({
@@ -139,6 +204,26 @@ export const inputKasirController = async (req: Request, res: Response) => {
             };
             total = Number(order.total);
             startDate = moment().tz("Asia/Jakarta").format("YYYY-MM-DD HH:mm:ss");
+
+            // pesanan pre order dibayar dengan harga jual terbaru saat barang diambil
+            if (idPesananPo) {
+                const hargaJual = await ambilHargaJual(connection, dataKasir.map((item: any) => String(item.kodeItem)));
+                const tanpaHarga = dataKasir.find((item: any) => !((hargaJual.get(String(item.kodeItem)) ?? 0) > 0));
+                if (tanpaHarga) {
+                    await connection.rollback();
+                    return res.status(400).json({ message: `Harga jual "${tanpaHarga.namaItem}" belum diatur di Daftar Item.` });
+                }
+
+                dataKasir = dataKasir.map((item: any) => ({ ...item, harga: hargaJual.get(String(item.kodeItem)) ?? 0 }));
+                total = dataKasir.reduce((sum: number, item: any) => sum + item.harga * item.jumlah, 0);
+
+                await connection.query(
+                    `UPDATE pre_order_pesanan_detail SET harga = CASE kd_item ${dataKasir.map(() => 'WHEN ? THEN ?').join(' ')} END
+                    WHERE id_pesanan = ?`,
+                    [...dataKasir.flatMap((item: any) => [item.kodeItem, item.harga]), idPesananPo]
+                );
+                await connection.query(`UPDATE pre_order_pesanan SET total = ? WHERE id_pesanan = ?`, [total, idPesananPo]);
+            }
         }
 
         // transaksi yang sama (kirim ulang karena koneksi lambat / tombol ditekan lagi) tidak disimpan dua kali
@@ -255,12 +340,12 @@ export const inputKasirController = async (req: Request, res: Response) => {
             [...daftarKode.flatMap((kode) => [kode, jumlahPerItem.get(kode)]), daftarKode]
         )
 
-        if (idOrder) {
+        if (sumber) {
             await connection.query(
-                `UPDATE order_belanja
+                `UPDATE ${sumber.tabel}
                 SET status = 'selesai', id_transaksi = ?, user_proses = ?, tanggal_proses = ?
-                WHERE id_order = ?`,
-                [idTransaction, userBuat, startDate, idOrder]
+                WHERE ${sumber.kolomId} = ?`,
+                [idTransaction, userBuat, startDate, sumber.id]
             );
         }
 
@@ -655,22 +740,33 @@ export const inputOrderController = async (req: Request, res: Response) => {
     }
 
     let connection: PoolConnection | null = null;
+    let lockDidapat = false;
 
     try {
         await siapkanTabelOrder();
         connection = await connKopsas.getConnection();
+
+        // satu per satu agar no. order tidak dobel
+        const [rowLock] = await connection.query<RowDataPacket[]>(
+            `SELECT GET_LOCK('kopsa_input_order', 10) AS dapat`
+        );
+        lockDidapat = Number(rowLock[0]?.dapat) === 1;
+        if (!lockDidapat) {
+            return res.status(503).json({ message: "Server sedang sibuk, order belum terkirim. Silakan tekan Order lagi." });
+        }
+
         await connection.beginTransaction();
 
         // order yang sama (tombol ditekan lagi / kirim ulang) dalam 1 menit terakhir tidak disimpan dua kali
         const [rowSudahAda] = await connection.query<RowDataPacket[]>(
-            `SELECT id_order FROM order_belanja
+            `SELECT id_order, no_order FROM order_belanja
             WHERE kd_pelanggan = ? AND status = 'menunggu' AND total = ? AND tanggal >= ?
             LIMIT 1`,
             [dataPelanggan.kodePelanggan, total, moment().tz("Asia/Jakarta").subtract(1, "minute").format("YYYY-MM-DD HH:mm:ss")]
         );
         if (rowSudahAda.length > 0) {
             await connection.rollback();
-            return res.status(200).json({ message: "Order sudah terkirim", idOrder: rowSudahAda[0].id_order });
+            return res.status(200).json({ message: "Order sudah terkirim", idOrder: rowSudahAda[0].id_order, noOrder: rowSudahAda[0].no_order });
         }
 
         const jumlahPerItem = new Map<string, number>();
@@ -700,11 +796,14 @@ export const inputOrderController = async (req: Request, res: Response) => {
             }
         }
 
+        const noOrder = await generateNomorDokumen(connection, 'order_belanja', 'no_order', 'ORD');
+
         const [hasil] = await connection.query<ResultSetHeader>(
             `INSERT INTO order_belanja
-            (tanggal, kd_pelanggan, nama_pelanggan, sumber, total, status)
-            VALUES (?, ?, ?, ?, ?, 'menunggu')`,
+            (no_order, tanggal, kd_pelanggan, nama_pelanggan, sumber, total, status)
+            VALUES (?, ?, ?, ?, ?, ?, 'menunggu')`,
             [
+                noOrder,
                 moment().tz("Asia/Jakarta").format("YYYY-MM-DD HH:mm:ss"),
                 dataPelanggan.kodePelanggan,
                 dataPelanggan.namaPelanggan,
@@ -722,12 +821,15 @@ export const inputOrderController = async (req: Request, res: Response) => {
         );
 
         await connection.commit();
-        res.status(200).json({ message: `Order berhasil dikirim (No. Order ${idOrderBaru})`, idOrder: idOrderBaru });
+        res.status(200).json({ message: `Order berhasil dikirim (No. Order ${noOrder})`, idOrder: idOrderBaru, noOrder });
     } catch (error) {
         await connection?.rollback();
         console.error(error);
         res.status(400).json({ message: 'Terjadi kesalahan pada server, order belum terkirim' });
     } finally {
+        if (lockDidapat) {
+            await connection?.query(`SELECT RELEASE_LOCK('kopsa_input_order')`).catch(() => {});
+        }
         connection?.release();
     }
 }
@@ -772,6 +874,7 @@ export const getOrderController = async (req: Request, res: Response) => {
 
         const dataOrder = rowsOrder.map((order) => ({
             idOrder: order.id_order,
+            noOrder: order.no_order ?? String(order.id_order),
             tanggal: order.tanggal,
             kdPelanggan: order.kd_pelanggan,
             namaPelanggan: order.nama_pelanggan,
@@ -825,7 +928,11 @@ export const batalOrderController = async (req: Request, res: Response) => {
             return res.status(400).json({ message: `Order sudah diproses jadi penjualan (No. ${order.id_transaksi}), tidak bisa dibatalkan.` });
         }
 
-        res.status(200).json({ message: `Order No. ${idOrder} dibatalkan.` });
+        const [rowNomor] = await connKopsas.query<RowDataPacket[]>(
+            `SELECT no_order FROM order_belanja WHERE id_order = ?`,
+            [idOrder]
+        );
+        res.status(200).json({ message: `Order ${rowNomor[0]?.no_order ?? idOrder} dibatalkan.` });
     } catch (error) {
         console.error(error);
         res.status(400).json({ message: 'Terjadi kesalahan pada server' });
