@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { deleteKasirController, deleteKasirDetailController, getKasirController, getKasirDetailController, inputKasirController, updateKasirController } from "../controllers/kasirController";
+import { batalOrderController, deleteKasirController, deleteKasirDetailController, getKasirController, getKasirDetailController, getOrderController, inputKasirController, inputOrderController, updateKasirController } from "../controllers/kasirController";
 
 const kasirRouter = Router();
 
@@ -9,5 +9,8 @@ kasirRouter.post('/get-kasir', getKasirController);
 kasirRouter.post('/get-kasirdetail', getKasirDetailController);
 kasirRouter.post('/delete-kasir', deleteKasirController);
 kasirRouter.post('/delete-kasirdetail', deleteKasirDetailController);
+kasirRouter.post('/input-order', inputOrderController);
+kasirRouter.post('/get-order', getOrderController);
+kasirRouter.post('/batal-order', batalOrderController);
 
 export default kasirRouter;
