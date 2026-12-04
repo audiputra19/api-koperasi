@@ -6,7 +6,7 @@ import moment from "moment-timezone";
 import { Kasir, KasirDetail } from "../interfaces/kasir";
 import { syncStokDariKartuStok } from "./itemController";
 import { ambilHargaJual, siapkanTabelPreOrder } from "./preOrderController";
-import { periodeLimitBelanja } from "./pengaturanController";
+import { cekBatasUbah, cekBelanjaBuka, periodeLimitBelanja } from "./pengaturanController";
 
 interface MaxCodeRow extends RowDataPacket {
     maxCode: number | null;
@@ -362,7 +362,10 @@ export const inputKasirController = async (req: Request, res: Response) => {
 }
 
 export const updateKasirController = async (req: Request, res: Response) => {
-    const { idTransaksi, dataKasir, dataPelanggan, total, metode, startDate, userBuat } = req.body;
+    const { idTransaksi, dataKasir, dataPelanggan, total, metode, startDate, userBuat, role } = req.body;
+
+    const pesanBatas = await cekBatasUbah("kasir", idTransaksi, role, startDate);
+    if (pesanBatas) return res.status(403).json({ message: pesanBatas });
 
     const connection = await connKopsas.getConnection();
     let lockDidapat = false;
@@ -644,7 +647,10 @@ export const getKasirDetailController = async (req: Request, res: Response) => {
 }
 
 export const deleteKasirController = async (req: Request, res: Response) => {
-    const { idTransaksi } = req.body;
+    const { idTransaksi, role } = req.body;
+
+    const pesanBatas = await cekBatasUbah("kasir", idTransaksi, role);
+    if (pesanBatas) return res.status(403).json({ message: pesanBatas });
 
     const connection = await connKopsas.getConnection();
 
@@ -733,6 +739,9 @@ export const inputOrderController = async (req: Request, res: Response) => {
     if (!dataPelanggan?.kodePelanggan || !Array.isArray(dataKasir) || dataKasir.length === 0) {
         return res.status(400).json({ message: "Keranjang masih kosong." });
     }
+
+    const pesanTutup = await cekBelanjaBuka();
+    if (pesanTutup) return res.status(400).json({ message: pesanTutup });
 
     let connection: PoolConnection | null = null;
     let lockDidapat = false;

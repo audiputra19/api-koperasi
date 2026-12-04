@@ -3,6 +3,7 @@ import connKopsas from "../config/db/kopsas";
 import { RowDataPacket } from "mysql2";
 import { PoolConnection } from "mysql2/promise";
 import moment from "moment-timezone";
+import { cekBatasUbah } from "./pengaturanController";
 import { Pembelian, PembelianDetail } from "../interfaces/pembelian";
 
 interface MaxCodeRow extends RowDataPacket {
@@ -101,7 +102,10 @@ export const inputPembelianController = async (req: Request, res: Response) => {
 }
 
 export const updatePembelianController = async (req: Request, res: Response) => {
-    const { idTransaksi, dataPembelian, dataSupplier, total, metode, startDate, userBuat } = req.body;
+    const { idTransaksi, dataPembelian, dataSupplier, total, metode, startDate, userBuat, role } = req.body;
+
+    const pesanBatas = await cekBatasUbah("pembelian", idTransaksi, role, startDate);
+    if (pesanBatas) return res.status(403).json({ message: pesanBatas });
 
     const connection = await connKopsas.getConnection();
 
@@ -241,7 +245,10 @@ export const getPembelianDetailController = async (req: Request, res: Response) 
 }
 
 export const deletePembelianController = async (req: Request, res: Response) => {
-    const { idTransaksi } = req.body;
+    const { idTransaksi, role } = req.body;
+
+    const pesanBatas = await cekBatasUbah("pembelian", idTransaksi, role);
+    if (pesanBatas) return res.status(403).json({ message: pesanBatas });
 
     const connection = await connKopsas.getConnection();
 

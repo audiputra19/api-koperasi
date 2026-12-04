@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import connKopsas from "../config/db/kopsas";
 import { RowDataPacket } from "mysql2";
+import { ambilPengaturan } from "./pengaturanController";
 import moment from "moment-timezone";
 
 const year = moment().tz("Asia/Jakarta").year();
@@ -69,12 +70,15 @@ export const getLimitItemController = async (req: Request, res: Response) => {
 
 export const getExpiredItemController = async (req: Request, res: Response) => {
     try {
+        // batas hari dari menu Pengaturan (bawaan 7 hari)
+        const hari = Math.min(365, Math.max(1, Number((await ambilPengaturan()).hariKedaluwarsa) || 7));
         const [rows] = await connKopsas.query<RowDataPacket[]>(
             `SELECT pembelian_detail.kd_item AS kode, items.barcode, pembelian_detail.nama_item AS nama, pembelian_detail.jumlah, items.rak, pembelian_detail.expired_date AS expiredDate
             FROM pembelian_detail
             INNER JOIN items ON items.kode = pembelian_detail.kd_item
-            WHERE DATE(expired_date) <= CURDATE() + INTERVAL 7 DAY
-            AND expired_date <> ''`
+            WHERE DATE(expired_date) <= CURDATE() + INTERVAL ? DAY
+            AND expired_date <> ''`,
+            [hari]
         );
 
         res.status(200).json(rows);
