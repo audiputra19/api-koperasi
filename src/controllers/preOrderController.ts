@@ -808,3 +808,65 @@ export const batalPesananPreOrderController = async (req: Request, res: Response
         res.status(400).json({ message: 'Terjadi kesalahan pada server' });
     }
 }
+
+// hapus pre order beserta item & pesanannya; ditolak kalau sudah ada pesanan yang diproses jadi penjualan
+export const deletePreOrderController = async (req: Request, res: Response) => {
+    const { idPo } = req.body;
+
+    let connection: PoolConnection | null = null;
+    let lockDidapat = false;
+
+    try {
+        await siapkanTabelPreOrder();
+        connection = await connKopsas.getConnection();
+
+        lockDidapat = await ambilLock(connection);
+        if (!lockDidapat) {
+            return res.status(503).json({ message: "Server sedang sibuk, silakan coba lagi." });
+        }
+
+        await connection.beginTransaction();
+
+        const [rowPo] = await connection.query<RowDataPacket[]>(
+            `SELECT * FROM pre_order WHERE id_po = ? FOR UPDATE`,
+            [idPo]
+        );
+        const po = rowPo[0];
+
+        if (!po) {
+            await connection.rollback();
+            return res.status(400).json({ message: "Pre order tidak ditemukan." });
+        }
+
+        const [rowSelesai] = await connection.query<RowDataPacket[]>(
+            `SELECT COUNT(*) AS jumlah FROM pre_order_pesanan WHERE id_po = ? AND status = 'selesai'`,
+            [idPo]
+        );
+        if (Number(rowSelesai[0]?.jumlah) > 0) {
+            await connection.rollback();
+            return res.status(400).json({
+                message: `Pre order ${po.no_po} sudah punya ${rowSelesai[0].jumlah} pesanan yang masuk penjualan, tidak bisa dihapus. Gunakan Tutup/Batalkan PO.`
+            });
+        }
+
+        await connection.query(
+            `DELETE d FROM pre_order_pesanan_detail d
+            JOIN pre_order_pesanan p ON p.id_pesanan = d.id_pesanan
+            WHERE p.id_po = ?`,
+            [idPo]
+        );
+        await connection.query(`DELETE FROM pre_order_pesanan WHERE id_po = ?`, [idPo]);
+        await connection.query(`DELETE FROM pre_order_item WHERE id_po = ?`, [idPo]);
+        await connection.query(`DELETE FROM pre_order WHERE id_po = ?`, [idPo]);
+
+        await connection.commit();
+        res.status(200).json({ message: `Pre order ${po.no_po} berhasil dihapus.` });
+    } catch (error) {
+        await connection?.rollback();
+        console.error(error);
+        res.status(400).json({ message: 'Terjadi kesalahan pada server' });
+    } finally {
+        if (lockDidapat) await lepasLock(connection);
+        connection?.release();
+    }
+}
