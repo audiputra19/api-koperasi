@@ -4,6 +4,7 @@ import { RowDataPacket } from "mysql2";
 import { PoolConnection } from "mysql2/promise";
 import { Items } from "../interfaces/items";
 import moment from "moment-timezone";
+import { cekIzin } from "./pengaturanController";
 
 interface MaxCodeRow extends RowDataPacket {
     maxCode: number | null;
@@ -292,7 +293,10 @@ export const searchItemController = async (req: Request, res: Response) => {
 }
 
 export const deleteItemController = async (req: Request, res: Response) => {
-    const { kode } = req.body;
+    const { kode, role } = req.body;
+
+    const pesanIzin = await cekIzin(role, "item.hapus");
+    if (pesanIzin) return res.status(403).json({ message: pesanIzin });
 
     const connection = await connKopsas.getConnection();
 

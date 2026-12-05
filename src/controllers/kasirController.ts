@@ -6,7 +6,7 @@ import moment from "moment-timezone";
 import { Kasir, KasirDetail } from "../interfaces/kasir";
 import { syncStokDariKartuStok } from "./itemController";
 import { ambilHargaJual, siapkanTabelPreOrder } from "./preOrderController";
-import { cekBatasUbah, cekBelanjaBuka, periodeLimitBelanja } from "./pengaturanController";
+import { cekBatasUbah, cekBelanjaBuka, cekIzin, periodeLimitBelanja } from "./pengaturanController";
 
 interface MaxCodeRow extends RowDataPacket {
     maxCode: number | null;
@@ -364,6 +364,9 @@ export const inputKasirController = async (req: Request, res: Response) => {
 export const updateKasirController = async (req: Request, res: Response) => {
     const { idTransaksi, dataKasir, dataPelanggan, total, metode, startDate, userBuat, role } = req.body;
 
+    const pesanIzin = await cekIzin(role, "penjualan.edit");
+    if (pesanIzin) return res.status(403).json({ message: pesanIzin });
+
     const pesanBatas = await cekBatasUbah("kasir", idTransaksi, role, startDate);
     if (pesanBatas) return res.status(403).json({ message: pesanBatas });
 
@@ -648,6 +651,9 @@ export const getKasirDetailController = async (req: Request, res: Response) => {
 
 export const deleteKasirController = async (req: Request, res: Response) => {
     const { idTransaksi, role } = req.body;
+
+    const pesanIzin = await cekIzin(role, "penjualan.hapus");
+    if (pesanIzin) return res.status(403).json({ message: pesanIzin });
 
     const pesanBatas = await cekBatasUbah("kasir", idTransaksi, role);
     if (pesanBatas) return res.status(403).json({ message: pesanBatas });

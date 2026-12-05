@@ -14,6 +14,7 @@ import hakAksesRouter from "./routers/hakAksesRoutes";
 import sonRouter from "./routers/sonRoutes";
 import preOrderRouter from "./routers/preOrderRoutes";
 import pengaturanRouter from "./routers/pengaturanRoutes";
+import { catatAktivitas } from "./middlewares/catatAktivitas";
 
 const app = express();
 
@@ -23,10 +24,12 @@ app.use(cors({
         'http://localhost:3000'
     ],
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization']
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Pengguna', 'X-Role']
 }));
 
 app.use(express.json());
+// log aktivitas (siapa mengubah/menghapus apa), dilihat Admin di Pengaturan → Log Aktivitas
+app.use(catatAktivitas);
 app.use("/auth", authRouter);
 app.use("/", supplierRouter);
 app.use("/", pelangganRouter);

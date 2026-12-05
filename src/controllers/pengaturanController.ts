@@ -20,8 +20,25 @@ export const PENGATURAN_BAWAAN = {
     pesanTutup: "",
     jamBuka: "",
     jamTutup: "",
-    // JSON hak akses menu per role (Kasir/Pengawas/Anggota); "" = bawaan aplikasi
+    // JSON hak akses menu & aksi per role (Kasir/Pengawas/Anggota); "" = bawaan aplikasi
     hakAkses: "",
+    satuTabAdmin: "1",
+    // pilihan satuan di form item (dipisah koma)
+    daftarSatuan: "pcs,pack,kg,liter,dus,sachet",
+    // metode yang bisa dipilih: kasir 1 Tunai, 2 Kredit, 3 QRIS; pembelian 1 Tunai, 2 Transfer
+    metodeAktif: "1,2,3",
+    metodePembelianAktif: "1,2",
+};
+
+// izin aksi bawaan per role (sama dengan HAK_AKSES_BAWAAN di frontend `lib/roleAccess.ts`). Admin selalu boleh.
+const AKSI_BAWAAN: Record<string, string[]> = {
+    Kasir: [
+        "item.tambah", "item.edit", "item.hapus", "supplier.tambah", "supplier.edit",
+        "penjualan.edit", "penjualan.hapus", "kasir.editStok", "order.proses",
+        "preOrder.kelola", "preOrder.proses", "preOrder.atasNama", "laporan.kasir",
+    ],
+    Pengawas: ["pelanggan.kelola", "laporan.rugiLaba", "laporan.kasir", "laporan.semuaPelanggan"],
+    Anggota: [],
 };
 
 export type Pengaturan = typeof PENGATURAN_BAWAAN;
@@ -139,7 +156,26 @@ export const inputPengaturanController = async (req: Request, res: Response) => 
                 return res.status(400).json({ message: "Data hak akses tidak valid" });
             }
         }
-        if (nilai.length > (kunci === "hakAkses" ? 5000 : 255)) return res.status(400).json({ message: "Isian pengaturan terlalu panjang" });
+        if (kunci === "satuTabAdmin" && !["0", "1"].includes(nilai)) return res.status(400).json({ message: "Pengaturan tab Admin tidak valid" });
+        if (kunci === "daftarSatuan" && nilai.split(",").filter((s) => s.trim()).length === 0) {
+            return res.status(400).json({ message: "Minimal harus ada 1 satuan" });
+        }
+        if (kunci === "metodeAktif" || kunci === "metodePembelianAktif") {
+            const pilihan = kunci === "metodeAktif" ? ["1", "2", "3"] : ["1", "2"];
+            const daftar = nilai.split(",");
+            if (daftar.length === 0 || daftar.some((m) => !pilihan.includes(m))) {
+                return res.status(400).json({ message: "Minimal 1 metode pembayaran harus aktif" });
+            }
+        }
+        if (nilai.length > (kunci === "hakAkses" ? 20000 : 255)) return res.status(400).json({ message: "Isian pengaturan terlalu panjang" });
+    }
+    // metode bawaan kasir harus salah satu metode yang aktif
+    const nilaiBaru = Object.fromEntries(baris) as Partial<Pengaturan>;
+    const sekarangTersimpan = await ambilPengaturan();
+    const metodeAktif = (nilaiBaru.metodeAktif ?? sekarangTersimpan.metodeAktif).split(",");
+    const metodeDefault = nilaiBaru.metodeDefault ?? sekarangTersimpan.metodeDefault;
+    if (!metodeAktif.includes(metodeDefault)) {
+        return res.status(400).json({ message: "Metode bawaan kasir harus salah satu metode yang aktif" });
     }
 
     try {
@@ -192,6 +228,77 @@ export const cekBatasUbah = async (
         return `Tanggal transaksi hanya boleh ${teksBatas}. Hubungi Admin untuk tanggal yang lebih lama.`;
     }
     return null;
+};
+
+const NAMA_AKSI: Record<string, string> = {
+    "item.tambah": "menambah item", "item.edit": "mengubah item", "item.hapus": "menghapus item",
+    "supplier.tambah": "menambah supplier", "supplier.edit": "mengubah supplier",
+    "pelanggan.kelola": "mengubah data pelanggan",
+    "penjualan.edit": "mengubah penjualan", "penjualan.hapus": "menghapus penjualan",
+    "kasir.ubahTanggal": "mengubah tanggal transaksi", "kasir.editStok": "mengubah stok dari kasir",
+    "order.proses": "memproses order belanja",
+    "pembelian.edit": "mengubah pembelian", "pembelian.hapus": "menghapus pembelian",
+    "son.edit": "mengubah SON", "son.hapus": "menghapus SON",
+    "preOrder.kelola": "mengelola pre order", "preOrder.proses": "memproses pesanan pre order",
+    "preOrder.atasNama": "menginput pesanan atas nama anggota",
+};
+
+// izin aksi per role (menu Pengaturan → Hak Akses). Admin selalu boleh; role tidak dikirim (klien lama) = tidak dicek.
+// Mengembalikan pesan penolakan, atau null kalau boleh.
+export const cekIzin = async (role: string | undefined, aksi: string): Promise<string | null> => {
+    if (!role || role === "Admin") return null;
+    const { hakAkses } = await ambilPengaturan();
+    let daftar = AKSI_BAWAAN[role] ?? [];
+    try {
+        const data = hakAkses ? JSON.parse(hakAkses) : null;
+        if (Array.isArray(data?.[role]?.aksi)) daftar = data[role].aksi;
+    } catch {
+        // JSON rusak: pakai bawaan
+    }
+    if (daftar.includes(aksi)) return null;
+    return `Anda (${role}) tidak punya izin ${NAMA_AKSI[aksi] ?? aksi}. Hubungi Admin untuk mengubah hak akses.`;
+};
+
+// logo koperasi (data URL gambar kecil, dikecilkan di browser sebelum dikirim). Disimpan terpisah dari
+// pengaturan lain agar /get-pengaturan tetap ringan. "" = logo bawaan aplikasi.
+let cacheLogo: { data: string; waktu: number } | null = null;
+
+export const getLogoController = async (req: Request, res: Response) => {
+    try {
+        if (!cacheLogo || Date.now() - cacheLogo.waktu > UMUR_CACHE_MS) {
+            await siapkanTabelPengaturan();
+            const [rows] = await connKopsas.query<RowDataPacket[]>(`SELECT nilai FROM pengaturan WHERE kunci = 'logo'`);
+            cacheLogo = { data: String(rows[0]?.nilai ?? ""), waktu: Date.now() };
+        }
+        res.status(200).json({ logo: cacheLogo.data });
+    } catch (error) {
+        console.error("Ambil logo error:", error);
+        res.status(400).json({ message: "Terjadi kesalahan pada server" });
+    }
+};
+
+export const inputLogoController = async (req: Request, res: Response) => {
+    const { logo, userUbah } = req.body as { logo?: string; userUbah?: string };
+    const nilai = String(logo ?? "");
+    if (nilai !== "" && !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(nilai)) {
+        return res.status(400).json({ message: "File logo harus gambar PNG, JPG, atau WEBP" });
+    }
+    if (nilai.length > 60000) return res.status(400).json({ message: "Ukuran logo terlalu besar" });
+
+    try {
+        await siapkanTabelPengaturan();
+        const sekarang = moment().tz("Asia/Jakarta").format("YYYY-MM-DD HH:mm:ss");
+        await connKopsas.query(
+            `INSERT INTO pengaturan (kunci, nilai, user_ubah, tanggal_ubah) VALUES ('logo', ?, ?, ?)
+            ON DUPLICATE KEY UPDATE nilai = VALUES(nilai), user_ubah = VALUES(user_ubah), tanggal_ubah = VALUES(tanggal_ubah)`,
+            [nilai, userUbah ?? null, sekarang]
+        );
+        cacheLogo = null;
+        res.status(200).json({ message: nilai ? "Logo berhasil disimpan" : "Logo dikembalikan ke bawaan" });
+    } catch (error) {
+        console.error("Simpan logo error:", error);
+        res.status(400).json({ message: "Terjadi kesalahan pada server" });
+    }
 };
 
 // buka/tutup order belanja anggota (menu Pengaturan → Aturan Transaksi). null = boleh order.

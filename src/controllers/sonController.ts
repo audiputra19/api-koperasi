@@ -4,7 +4,7 @@ import { Request, Response } from "express";
 import connKopsas from "../config/db/kopsas";
 import { RowDataPacket } from "mysql2";
 import moment from "moment-timezone";
-import { cekBatasUbah } from "./pengaturanController";
+import { cekBatasUbah, cekIzin } from "./pengaturanController";
 import { Son, SonDetail } from "../interfaces/son";
 
 interface MaxCodeRow extends RowDataPacket {
@@ -132,6 +132,9 @@ export const editSonController = async (req: Request, res: Response) => {
         updatedBy?: string;
         role?: string;
     } = req.body;
+
+    const pesanIzin = await cekIzin(role, "son.edit");
+    if (pesanIzin) return res.status(403).json({ message: pesanIzin });
 
     const pesanBatas = sonNumber ? await cekBatasUbah("son", sonNumber, role) : null;
     if (pesanBatas) return res.status(403).json({ message: pesanBatas });
@@ -268,6 +271,9 @@ export const getSonDetailController = async (req: Request, res: Response) => {
 
 export const deleteSonController = async (req: Request, res: Response) => {
     const { sonNumber, role } = req.body;
+
+    const pesanIzin = await cekIzin(role, "son.hapus");
+    if (pesanIzin) return res.status(403).json({ message: pesanIzin });
 
     const pesanBatas = sonNumber ? await cekBatasUbah("son", sonNumber, role) : null;
     if (pesanBatas) return res.status(403).json({ message: pesanBatas });
