@@ -29,6 +29,7 @@ const DAFTAR_AKTIVITAS: Record<string, { modul: string; aksi: string }> = {
     "/input-pinjaman": { modul: "Pinjaman", aksi: "Ajukan pinjaman" },
     "/status-pinjaman": { modul: "Pinjaman", aksi: "Ubah status pinjaman" },
     "/update-pinjaman": { modul: "Pinjaman", aksi: "Ubah pengajuan pinjaman" },
+    "/tanggal-acc-pinjaman": { modul: "Pinjaman", aksi: "Ubah tanggal acc pinjaman" },
 };
 
 const NAMA_STATUS_PINJAMAN: Record<string, string> = { setujui: "Setujui pinjaman", tolak: "Tolak pinjaman", batal: "Batalkan pinjaman" };
