@@ -3,14 +3,17 @@ import connKopsas from "../config/db/kopsas";
 import { ResultSetHeader, RowDataPacket } from "mysql2";
 import { PoolConnection } from "mysql2/promise";
 import moment from "moment-timezone";
-import { generateNomorDokumen } from "./kasirController";
+import connPayroll from "../config/db/payroll";
+import { generateNomorDokumen, tambahKolomJikaBelumAda } from "./kasirController";
 import { cekIzin } from "./pengaturanController";
 
 // Pinjaman (formulir pinjaman dana koperasi), 2 jenis dengan format formulir yang sama:
-// - simpan_pinjam (No. 0001/SP/KOPSA/MM/YY): bunga flat per bulan 2,5% (1-4 bln), 2,75% (5-8 bln), 3% (9-12 bln)
-// - kredit_barang (No. 0001/KB/KOPSA/MM/YY): bunga flat 2,5% per bulan
-// Bunga flat = persen × jumlah pinjaman, sama setiap bulan. Pengajuan masuk status "menunggu", lalu disetujui/ditolak
-// (izin "pinjaman.proses", Admin selalu boleh) atau dibatalkan pemohon selama masih menunggu.
+// - simpan_pinjam (No. 0001/SP/KOPSA/MM/YY): bagi hasil flat per bulan 2,5% (1-4 bln), 2,75% (5-8 bln), 3% (9-12 bln)
+// - kredit_barang (No. 0001/KB/KOPSA/MM/YY): bagi hasil flat 2,25% per bulan
+// Bagi hasil flat = persen × jumlah pinjaman, sama setiap bulan (kolom DB tetap bernama bunga_*). Pengajuan masuk status
+// "menunggu" (pemohon masih bisa edit/batal), lalu disetujui/ditolak (izin "pinjaman.proses", Admin selalu boleh).
+// Status karyawan, divisi, tahun masuk diambil dari payroll (dt_karyawan ST_KERJA, BAGIAN, TG_MASUK).
+// Tanda tangan digital pemohon & penyetuju disimpan sebagai data URL PNG (hanya dikirim saat ambil 1 pengajuan).
 // Rumus yang sama ada di frontend (koperasi-next-app src/features/pinjaman/simulasi.ts) — kalau mengubah bunga, ubah keduanya.
 
 export const JENIS_PINJAMAN: Record<string, { kode: string; nama: string }> = {
@@ -21,7 +24,7 @@ export const JENIS_PINJAMAN: Record<string, { kode: string; nama: string }> = {
 export const MAKS_LAMA_ANGSURAN = 12;
 
 export const bungaPinjaman = (jenis: string, lamaAngsuran: number) => {
-    if (jenis === "kredit_barang") return 2.5;
+    if (jenis === "kredit_barang") return 2.25;
     if (lamaAngsuran <= 4) return 2.5;
     if (lamaAngsuran <= 8) return 2.75;
     return 3;
@@ -72,11 +75,18 @@ const siapkanTabelPinjaman = () => {
                 user_proses VARCHAR(255) NULL,
                 tanggal_proses DATETIME NULL,
                 catatan_proses VARCHAR(255) NULL,
+                tanggal_ubah DATETIME NULL,
+                ttd_pengaju MEDIUMTEXT NULL,
+                ttd_penyetuju MEDIUMTEXT NULL,
                 UNIQUE INDEX idx_pinjaman_nomor (no_pinjaman),
                 INDEX idx_pinjaman_jenis (jenis, status),
                 INDEX idx_pinjaman_pelanggan (kd_pelanggan)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
         );
+        // tabel yang dibuat versi pertama (tanpa edit & tanda tangan)
+        await tambahKolomJikaBelumAda("pinjaman", "tanggal_ubah", "DATETIME NULL");
+        await tambahKolomJikaBelumAda("pinjaman", "ttd_pengaju", "MEDIUMTEXT NULL");
+        await tambahKolomJikaBelumAda("pinjaman", "ttd_penyetuju", "MEDIUMTEXT NULL");
     })().catch((error) => {
         tabelPinjamanSiap = null;
         throw error;
@@ -87,6 +97,36 @@ const siapkanTabelPinjaman = () => {
 const sekarangJakarta = () => moment().tz("Asia/Jakarta").format("YYYY-MM-DD HH:mm:ss");
 
 const teks = (v: unknown, maks = 255) => String(v ?? "").trim().slice(0, maks);
+
+// tanda tangan: data URL PNG dari canvas di browser
+const MAKS_TTD = 150000;
+const ttdValid = (v: unknown) => typeof v === "string" && v.startsWith("data:image/png;base64,") && v.length <= MAKS_TTD;
+
+// status karyawan, divisi, tahun masuk dari payroll. Gagal/kosong = "" (pemohon mengisi sendiri)
+export const ambilDataKaryawan = async (kode: string) => {
+    try {
+        const [rows] = await connPayroll.query<RowDataPacket[]>(
+            `SELECT TRIM(ST_KERJA) AS status_karyawan, TRIM(BAGIAN) AS divisi, YEAR(TG_MASUK) AS tahun_masuk
+            FROM payroll_new.dt_karyawan WHERE ID_KAR = ?`,
+            [kode]
+        );
+        const r = rows[0];
+        return {
+            statusKaryawan: String(r?.status_karyawan ?? "").trim(),
+            divisi: String(r?.divisi ?? "").trim(),
+            tahunMasuk: r?.tahun_masuk ? String(r.tahun_masuk) : "",
+        };
+    } catch (error) {
+        console.error("Ambil Data Karyawan Error:", error);
+        return { statusKaryawan: "", divisi: "", tahunMasuk: "" };
+    }
+}
+
+export const getDataKaryawanController = async (req: Request, res: Response) => {
+    const { kode } = req.body ?? {};
+    if (!kode) return res.status(400).json({ message: "Kode karyawan wajib diisi." });
+    res.status(200).json(await ambilDataKaryawan(String(kode)));
+}
 
 const ubahKeKlien = (row: RowDataPacket) => ({
     idPinjaman: row.id_pinjaman,
@@ -112,6 +152,9 @@ const ubahKeKlien = (row: RowDataPacket) => ({
     userProses: row.user_proses,
     tanggalProses: row.tanggal_proses,
     catatanProses: row.catatan_proses,
+    tanggalUbah: row.tanggal_ubah ?? null,
+    ttdPengaju: row.ttd_pengaju ?? null,
+    ttdPenyetuju: row.ttd_penyetuju ?? null,
 });
 
 // body { jenis?, kdPelanggan?, idPinjaman? } — tanpa kdPelanggan = semua pengajuan (petugas)
@@ -136,8 +179,12 @@ export const getPinjamanController = async (req: Request, res: Response) => {
             params.push(idPinjaman);
         }
 
+        // daftar tanpa isi tanda tangan (berat); ambil 1 pengajuan (idPinjaman) menyertakannya
+        const kolom = idPinjaman
+            ? "*"
+            : "*, NULL AS ttd_pengaju, NULL AS ttd_penyetuju";
         const [rows] = await connKopsas.query<RowDataPacket[]>(
-            `SELECT * FROM pinjaman
+            `SELECT ${kolom} FROM pinjaman
             ${kondisi.length > 0 ? `WHERE ${kondisi.join(' AND ')}` : ''}
             ORDER BY tanggal DESC, id_pinjaman DESC
             LIMIT 5000`,
@@ -158,25 +205,42 @@ const ambilLock = async (connection: PoolConnection) => {
     return Number(rowLock[0]?.dapat) === 1;
 }
 
+// data pemohon & angka pinjaman yang sama dipakai input dan edit
+const siapkanPengajuan = async (body: Record<string, unknown>) => {
+    const jumlah = Math.round(Number(body.jumlah));
+    const lamaAngsuran = Number(body.lamaAngsuran);
+    if (!Number.isFinite(jumlah) || jumlah <= 0) return { error: 'Jumlah pinjaman tidak valid.' };
+    if (!Number.isInteger(lamaAngsuran) || lamaAngsuran < 1 || lamaAngsuran > MAKS_LAMA_ANGSURAN) {
+        return { error: `Lama angsuran 1 - ${MAKS_LAMA_ANGSURAN} bulan.` };
+    }
+    if (!ttdValid(body.ttdPengaju)) return { error: 'Tanda tangan pemohon wajib diisi.' };
+
+    // data karyawan dari payroll; yang kosong di payroll memakai isian pemohon
+    const karyawan = await ambilDataKaryawan(String(body.kdPelanggan));
+    const statusKaryawan = karyawan.statusKaryawan || teks(body.statusKaryawan, 100);
+    const divisi = karyawan.divisi || teks(body.divisi, 100);
+    const tahunMasuk = karyawan.tahunMasuk || teks(body.tahunMasuk, 10);
+    if (!statusKaryawan || !divisi || !tahunMasuk) {
+        return { error: 'Status karyawan, divisi, dan tahun masuk kerja wajib diisi.' };
+    }
+    return { jumlah, lamaAngsuran, statusKaryawan, divisi, tahunMasuk, ttdPengaju: String(body.ttdPengaju) };
+}
+
 export const inputPinjamanController = async (req: Request, res: Response) => {
-    const { jenis, kdPelanggan, nama, statusKaryawan, divisi, tahunMasuk, keterangan, userBuat } = req.body ?? {};
-    const jumlah = Math.round(Number(req.body?.jumlah));
-    const lamaAngsuran = Number(req.body?.lamaAngsuran);
+    const body = req.body ?? {};
+    const { jenis, kdPelanggan, nama, keterangan, userBuat } = body;
 
     const infoJenis = JENIS_PINJAMAN[jenis];
     if (!infoJenis) return res.status(400).json({ message: 'Jenis pinjaman tidak valid.' });
     if (!kdPelanggan || !teks(nama)) return res.status(400).json({ message: 'Data pemohon tidak lengkap.' });
-    if (!teks(statusKaryawan) || !teks(divisi) || !teks(tahunMasuk)) {
-        return res.status(400).json({ message: 'Status karyawan, divisi, dan tahun masuk kerja wajib diisi.' });
-    }
-    if (!Number.isFinite(jumlah) || jumlah <= 0) return res.status(400).json({ message: 'Jumlah pinjaman tidak valid.' });
-    if (!Number.isInteger(lamaAngsuran) || lamaAngsuran < 1 || lamaAngsuran > MAKS_LAMA_ANGSURAN) {
-        return res.status(400).json({ message: `Lama angsuran 1 - ${MAKS_LAMA_ANGSURAN} bulan.` });
-    }
 
     let connection: PoolConnection | null = null;
     let dapatLock = false;
     try {
+        const data = await siapkanPengajuan(body);
+        if ('error' in data) return res.status(400).json({ message: data.error });
+        const { jumlah, lamaAngsuran } = data;
+
         await siapkanTabelPinjaman();
         connection = await connKopsas.getConnection();
         dapatLock = await ambilLock(connection);
@@ -201,12 +265,12 @@ export const inputPinjamanController = async (req: Request, res: Response) => {
         await connection.query<ResultSetHeader>(
             `INSERT INTO pinjaman (no_pinjaman, jenis, tanggal, kd_pelanggan, nama, status_karyawan, divisi, tahun_masuk,
                 jumlah, lama_angsuran, bunga_persen, angsuran_pokok, bunga_per_bulan, angsuran_per_bulan, total_bunga, total_bayar,
-                keterangan, status, user_buat)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'menunggu', ?)`,
+                keterangan, status, user_buat, ttd_pengaju)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'menunggu', ?, ?)`,
             [
-                noPinjaman, jenis, tanggal, kdPelanggan, teks(nama), teks(statusKaryawan, 100), teks(divisi, 100), teks(tahunMasuk, 10),
+                noPinjaman, jenis, tanggal, kdPelanggan, teks(nama), data.statusKaryawan, data.divisi, data.tahunMasuk,
                 jumlah, lamaAngsuran, hitung.bungaPersen, hitung.angsuranPokok, hitung.bungaPerBulan, hitung.angsuranPerBulan,
-                hitung.totalBunga, hitung.totalBayar, teks(keterangan, 1000) || null, teks(userBuat) || null,
+                hitung.totalBunga, hitung.totalBayar, teks(keterangan, 1000) || null, teks(userBuat) || null, data.ttdPengaju,
             ]
         );
 
@@ -220,13 +284,63 @@ export const inputPinjamanController = async (req: Request, res: Response) => {
     }
 }
 
-// body { idPinjaman, aksi: setujui | tolak | batal, catatan?, userProses, role, kdPelanggan? }
-// setujui/tolak butuh izin "pinjaman.proses". batal: kdPelanggan dikirim = pemohon membatalkan miliknya sendiri.
+// edit pengajuan oleh pemohon sendiri selama masih menunggu. body { idPinjaman, kdPelanggan, jumlah, lamaAngsuran,
+// keterangan, statusKaryawan?, divisi?, tahunMasuk?, ttdPengaju }. Bagi hasil dihitung ulang.
+export const updatePinjamanController = async (req: Request, res: Response) => {
+    const body = req.body ?? {};
+    const { idPinjaman, kdPelanggan, keterangan } = body;
+    if (!idPinjaman || !kdPelanggan) return res.status(400).json({ message: 'Permintaan tidak valid.' });
+
+    try {
+        await siapkanTabelPinjaman();
+        const [rows] = await connKopsas.query<RowDataPacket[]>(
+            `SELECT no_pinjaman, jenis, status, kd_pelanggan FROM pinjaman WHERE id_pinjaman = ?`,
+            [idPinjaman]
+        );
+        const lama = rows[0];
+        if (!lama) return res.status(404).json({ message: 'Pengajuan tidak ditemukan.' });
+        if (String(lama.kd_pelanggan) !== String(kdPelanggan)) {
+            return res.status(403).json({ message: 'Anda hanya bisa mengubah pengajuan sendiri.' });
+        }
+        if (lama.status !== 'menunggu') {
+            return res.status(400).json({ message: `Pengajuan ${lama.no_pinjaman} sudah diproses, tidak bisa diubah.` });
+        }
+
+        const data = await siapkanPengajuan(body);
+        if ('error' in data) return res.status(400).json({ message: data.error });
+        const hitung = hitungPinjaman(lama.jenis, data.jumlah, data.lamaAngsuran);
+
+        const [hasil] = await connKopsas.query<ResultSetHeader>(
+            `UPDATE pinjaman SET status_karyawan = ?, divisi = ?, tahun_masuk = ?, jumlah = ?, lama_angsuran = ?,
+                bunga_persen = ?, angsuran_pokok = ?, bunga_per_bulan = ?, angsuran_per_bulan = ?, total_bunga = ?, total_bayar = ?,
+                keterangan = ?, ttd_pengaju = ?, tanggal_ubah = ?
+            WHERE id_pinjaman = ? AND status = 'menunggu'`,
+            [
+                data.statusKaryawan, data.divisi, data.tahunMasuk, data.jumlah, data.lamaAngsuran,
+                hitung.bungaPersen, hitung.angsuranPokok, hitung.bungaPerBulan, hitung.angsuranPerBulan, hitung.totalBunga, hitung.totalBayar,
+                teks(keterangan, 1000) || null, data.ttdPengaju, sekarangJakarta(), idPinjaman,
+            ]
+        );
+        if (hasil.affectedRows === 0) {
+            return res.status(400).json({ message: `Pengajuan ${lama.no_pinjaman} sudah diproses, tidak bisa diubah.` });
+        }
+
+        res.status(200).json({ message: `Pengajuan ${lama.no_pinjaman} berhasil diubah.` });
+    } catch (error) {
+        console.error("Update Pinjaman Error:", error);
+        res.status(500).json({ message: 'Terjadi kesalahan pada server' });
+    }
+}
+
+// body { idPinjaman, aksi: setujui | tolak | batal, catatan?, userProses, role, kdPelanggan?, ttdPenyetuju? }
+// setujui/tolak butuh izin "pinjaman.proses" (setujui wajib tanda tangan penyetuju).
+// batal: kdPelanggan dikirim = pemohon membatalkan miliknya sendiri.
 export const statusPinjamanController = async (req: Request, res: Response) => {
-    const { idPinjaman, aksi, catatan, userProses, role, kdPelanggan } = req.body ?? {};
+    const { idPinjaman, aksi, catatan, userProses, role, kdPelanggan, ttdPenyetuju } = req.body ?? {};
     const statusBaru: Record<string, string> = { setujui: 'disetujui', tolak: 'ditolak', batal: 'batal' };
 
     if (!idPinjaman || !statusBaru[aksi]) return res.status(400).json({ message: 'Permintaan tidak valid.' });
+    if (aksi === 'setujui' && !ttdValid(ttdPenyetuju)) return res.status(400).json({ message: 'Tanda tangan penyetuju wajib diisi.' });
 
     try {
         await siapkanTabelPinjaman();
@@ -250,9 +364,12 @@ export const statusPinjamanController = async (req: Request, res: Response) => {
         }
 
         const [hasil] = await connKopsas.query<ResultSetHeader>(
-            `UPDATE pinjaman SET status = ?, user_proses = ?, tanggal_proses = ?, catatan_proses = ?
+            `UPDATE pinjaman SET status = ?, user_proses = ?, tanggal_proses = ?, catatan_proses = ?, ttd_penyetuju = ?
             WHERE id_pinjaman = ? AND status = 'menunggu'`,
-            [statusBaru[aksi], teks(userProses) || null, sekarangJakarta(), teks(catatan) || null, idPinjaman]
+            [
+                statusBaru[aksi], teks(userProses) || null, sekarangJakarta(), teks(catatan) || null,
+                aksi === 'setujui' ? ttdPenyetuju : null, idPinjaman,
+            ]
         );
         if (hasil.affectedRows === 0) {
             return res.status(400).json({ message: `Pengajuan ${data.no_pinjaman} sudah diproses.` });
