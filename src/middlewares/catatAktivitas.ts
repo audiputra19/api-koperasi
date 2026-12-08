@@ -26,8 +26,11 @@ const DAFTAR_AKTIVITAS: Record<string, { modul: string; aksi: string }> = {
     "/batal-pesanan-preorder": { modul: "Pre Order", aksi: "Batalkan pesanan pre order" },
     "/input-pengaturan": { modul: "Pengaturan", aksi: "Ubah pengaturan" },
     "/input-logo": { modul: "Pengaturan", aksi: "Ganti logo" },
+    "/input-pinjaman": { modul: "Pinjaman", aksi: "Ajukan pinjaman" },
+    "/status-pinjaman": { modul: "Pinjaman", aksi: "Ubah status pinjaman" },
 };
 
+const NAMA_STATUS_PINJAMAN: Record<string, string> = { setujui: "Setujui pinjaman", tolak: "Tolak pinjaman", batal: "Batalkan pinjaman" };
 const NAMA_STATUS_PO: Record<string, string> = { tutup: "Tutup pre order", buka: "Buka pre order", batal: "Batalkan pre order" };
 
 const teks = (v: unknown) => (v === undefined || v === null || v === "" ? null : String(v));
@@ -56,6 +59,7 @@ export function catatAktivitas(req: Request, res: Response, next: NextFunction) 
         if (req.path === "/input-kasir" && b.idOrder) aksi = "Acc order jadi penjualan";
         if (req.path === "/input-kasir" && b.idPesananPo) aksi = "Proses pesanan pre order";
         if (req.path === "/status-preorder" && typeof b.aksi === "string") aksi = NAMA_STATUS_PO[b.aksi] ?? aksi;
+        if (req.path === "/status-pinjaman" && typeof b.aksi === "string") aksi = NAMA_STATUS_PINJAMAN[b.aksi] ?? aksi;
         // pengaturan yang diubah ditulis di keterangan
         const kunciPengaturan = req.path === "/input-pengaturan" && b.pengaturan && typeof b.pengaturan === "object"
             ? `Bagian: ${Object.keys(b.pengaturan).join(", ")}` : null;
@@ -63,7 +67,7 @@ export function catatAktivitas(req: Request, res: Response, next: NextFunction) 
         const pelanggan = (b.dataPelanggan ?? {}) as Record<string, unknown>;
         const supplier = (b.dataSupplier ?? {}) as Record<string, unknown>;
         const referensi = teks(b.idTransaksi) ?? teks(b.sonNumber) ?? teks(b.idOrder) ?? teks(b.idPesananPo)
-            ?? teks(b.idPesanan) ?? teks(b.idPo) ?? teks(b.kdItem) ?? teks(b.kode) ?? teks(b.kdSupplier) ?? teks(b.kodeSupplier);
+            ?? teks(b.idPesanan) ?? teks(b.idPo) ?? teks(b.idPinjaman) ?? teks(b.kdItem) ?? teks(b.kode) ?? teks(b.kdSupplier) ?? teks(b.kodeSupplier);
         const pihak = teks(pelanggan.namaPelanggan) ?? teks(supplier.namaSupplier) ?? teks(b.nama) ?? teks(b.judul);
         const keterangan = [pihak, kunciPengaturan, pesan].filter(Boolean).join(" · ") || null;
 

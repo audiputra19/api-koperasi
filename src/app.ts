@@ -14,6 +14,7 @@ import hakAksesRouter from "./routers/hakAksesRoutes";
 import sonRouter from "./routers/sonRoutes";
 import preOrderRouter from "./routers/preOrderRoutes";
 import pengaturanRouter from "./routers/pengaturanRoutes";
+import pinjamanRouter from "./routers/pinjamanRoutes";
 import { catatAktivitas } from "./middlewares/catatAktivitas";
 
 const app = express();
@@ -42,6 +43,7 @@ app.use("/", hakAksesRouter);
 app.use("/", sonRouter);
 app.use("/", preOrderRouter);
 app.use("/", pengaturanRouter);
+app.use("/", pinjamanRouter);
 
 app.get("/", (req: Request, res: Response) => {
     res.send("welcome");

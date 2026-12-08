@@ -241,6 +241,7 @@ const NAMA_AKSI: Record<string, string> = {
     "son.edit": "mengubah SON", "son.hapus": "menghapus SON",
     "preOrder.kelola": "mengelola pre order", "preOrder.proses": "memproses pesanan pre order",
     "preOrder.atasNama": "menginput pesanan atas nama anggota",
+    "pinjaman.proses": "menyetujui / menolak pengajuan pinjaman",
 };
 
 // izin aksi per role (menu Pengaturan → Hak Akses). Admin selalu boleh; role tidak dikirim (klien lama) = tidak dicek.
