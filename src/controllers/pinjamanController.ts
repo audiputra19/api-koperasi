@@ -24,18 +24,19 @@ import { cekIzin } from "./pengaturanController";
 
 // aturan per jenis:
 // - maksJumlah, maksLama (bulan), maksBerjalan (menunggu + disetujui belum lunas), topup (boleh top up saat penuh)
-// - sederhana: formulir hanya jumlah, keterangan (+ lama); data karyawan & tanda tangan pemohon tidak wajib
+// - sederhana: formulir hanya jumlah, keterangan (+ lama); data karyawan tidak wajib
+// - ttdPemohon: tanda tangan pemohon wajib (kasbon tidak)
 // - kasbon: 1x per minggu (Senin-Minggu), hanya bisa diajukan Senin-Kamis (Admin Senin-Jumat), 1x angsuran
 // - kasbon & sukarela tanpa bagi hasil
 type AturanJenis = {
     kode: string; nama: string; maksJumlah: number; maksLama: number; maksBerjalan: number;
-    topup: boolean; sederhana: boolean; mingguan: boolean;
+    topup: boolean; sederhana: boolean; ttdPemohon: boolean; mingguan: boolean;
 };
 export const JENIS_PINJAMAN: Record<string, AturanJenis> = {
-    simpan_pinjam: { kode: "SP", nama: "Simpan Pinjam", maksJumlah: 10_000_000, maksLama: 12, maksBerjalan: 2, topup: true, sederhana: false, mingguan: false },
-    kredit_barang: { kode: "KB", nama: "Kredit Barang", maksJumlah: 10_000_000, maksLama: 12, maksBerjalan: 2, topup: true, sederhana: false, mingguan: false },
-    kasbon: { kode: "KS", nama: "Kasbon Mingguan", maksJumlah: 200_000, maksLama: 1, maksBerjalan: Infinity, topup: false, sederhana: true, mingguan: true },
-    sukarela: { kode: "SR", nama: "Sukarela", maksJumlah: 3_000_000, maksLama: 5, maksBerjalan: 1, topup: false, sederhana: true, mingguan: false },
+    simpan_pinjam: { kode: "SP", nama: "Simpan Pinjam", maksJumlah: 10_000_000, maksLama: 12, maksBerjalan: 2, topup: true, sederhana: false, ttdPemohon: true, mingguan: false },
+    kredit_barang: { kode: "KB", nama: "Kredit Barang", maksJumlah: 10_000_000, maksLama: 12, maksBerjalan: 2, topup: true, sederhana: false, ttdPemohon: true, mingguan: false },
+    kasbon: { kode: "KS", nama: "Kasbon Mingguan", maksJumlah: 200_000, maksLama: 1, maksBerjalan: Infinity, topup: false, sederhana: true, ttdPemohon: false, mingguan: true },
+    sukarela: { kode: "SR", nama: "Sukarela", maksJumlah: 3_000_000, maksLama: 5, maksBerjalan: 1, topup: false, sederhana: true, ttdPemohon: true, mingguan: false },
 };
 
 export const MAKS_LAMA_ANGSURAN = 12;
@@ -358,7 +359,7 @@ const siapkanPengajuan = async (body: Record<string, unknown>, jenis: string) =>
         return { error: `Lama angsuran 1 - ${aturan.maksLama} bulan.` };
     }
     const adaTtd = ttdValid(body.ttdPengaju);
-    if (!adaTtd && !aturan.sederhana) return { error: 'Tanda tangan pemohon wajib diisi.' };
+    if (!adaTtd && aturan.ttdPemohon) return { error: 'Tanda tangan pemohon wajib diisi.' };
 
     // data karyawan dari payroll; yang kosong di payroll memakai isian pemohon
     const karyawan = await ambilDataKaryawan(String(body.kdPelanggan));
