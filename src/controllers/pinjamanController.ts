@@ -5,7 +5,7 @@ import { PoolConnection } from "mysql2/promise";
 import moment from "moment-timezone";
 import connPayroll from "../config/db/payroll";
 import { generateNomorDokumen, tambahKolomJikaBelumAda } from "./kasirController";
-import { cekIzin } from "./pengaturanController";
+import { cekIzin, cekPinjamanBuka } from "./pengaturanController";
 
 // Pinjaman (formulir pinjaman dana koperasi), 2 jenis dengan format formulir yang sama:
 // - simpan_pinjam (No. 0001/SP/KOPSA/MM/YY): bagi hasil flat per bulan 2,5% (1-4 bln), 2,75% (5-8 bln), 3% (9-12 bln)
@@ -380,6 +380,8 @@ export const inputPinjamanController = async (req: Request, res: Response) => {
     const infoJenis = JENIS_PINJAMAN[jenis];
     if (!infoJenis) return res.status(400).json({ message: 'Jenis pinjaman tidak valid.' });
     if (!kdPelanggan || !teks(nama)) return res.status(400).json({ message: 'Data pemohon tidak lengkap.' });
+    const pesanTutup = await cekPinjamanBuka(jenis, infoJenis.nama);
+    if (pesanTutup) return res.status(400).json({ message: pesanTutup });
 
     let connection: PoolConnection | null = null;
     let dapatLock = false;

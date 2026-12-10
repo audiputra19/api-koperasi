@@ -28,6 +28,9 @@ export const PENGATURAN_BAWAAN = {
     // metode yang bisa dipilih: kasir 1 Tunai, 2 Kredit, 3 QRIS; pembelian 1 Tunai, 2 Transfer
     metodeAktif: "1,2,3",
     metodePembelianAktif: "1,2",
+    // jenis pinjaman yang sedang ditutup sementara (dipisah koma, mis. "simpan_pinjam,kasbon"); "" = semua buka
+    pinjamanTutup: "",
+    pesanTutupPinjaman: "",
 };
 
 // izin aksi bawaan per role (sama dengan HAK_AKSES_BAWAAN di frontend `lib/roleAccess.ts`). Admin selalu boleh.
@@ -40,6 +43,8 @@ const AKSI_BAWAAN: Record<string, string[]> = {
     Pengawas: ["pelanggan.kelola", "laporan.rugiLaba", "laporan.kasir", "laporan.semuaPelanggan"],
     Anggota: [],
 };
+
+const JENIS_PINJAMAN_DIATUR = ["simpan_pinjam", "kredit_barang", "kasbon", "sukarela"];
 
 export type Pengaturan = typeof PENGATURAN_BAWAAN;
 type KunciPengaturan = keyof Pengaturan;
@@ -155,6 +160,9 @@ export const inputPengaturanController = async (req: Request, res: Response) => 
             } catch {
                 return res.status(400).json({ message: "Data hak akses tidak valid" });
             }
+        }
+        if (kunci === "pinjamanTutup" && nilai !== "" && nilai.split(",").some((j) => !JENIS_PINJAMAN_DIATUR.includes(j))) {
+            return res.status(400).json({ message: "Jenis pinjaman tidak valid" });
         }
         if (kunci === "satuTabAdmin" && !["0", "1"].includes(nilai)) return res.status(400).json({ message: "Pengaturan tab Admin tidak valid" });
         if (kunci === "daftarSatuan" && nilai.split(",").filter((s) => s.trim()).length === 0) {
@@ -316,4 +324,11 @@ export const cekBelanjaBuka = async (): Promise<string | null> => {
         if (!buka) return `Order belanja hanya bisa pukul ${p.jamBuka}–${p.jamTutup} WIB.`;
     }
     return null;
+};
+
+// tutup sementara pengajuan pinjaman per jenis (menu Pengaturan → Aturan Transaksi). null = boleh mengajukan.
+export const cekPinjamanBuka = async (jenis: string, namaJenis: string): Promise<string | null> => {
+    const p = await ambilPengaturan();
+    if (!p.pinjamanTutup.split(",").includes(jenis)) return null;
+    return p.pesanTutupPinjaman || `Pengajuan ${namaJenis} sedang ditutup sementara.`;
 };
