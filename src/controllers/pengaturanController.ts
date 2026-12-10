@@ -186,13 +186,18 @@ export const inputPengaturanController = async (req: Request, res: Response) => 
         return res.status(400).json({ message: "Metode bawaan kasir harus salah satu metode yang aktif" });
     }
 
+    // halaman pengaturan mengirim semua isian; yang disimpan & dicatat di log hanya yang nilainya berubah
+    const berubah = baris.filter(([kunci, nilai]) => sekarangTersimpan[kunci as KunciPengaturan] !== nilai);
+    res.locals.pengaturanBerubah = berubah.map(([kunci]) => kunci);
+    if (berubah.length === 0) return res.status(200).json({ message: "Tidak ada pengaturan yang berubah" });
+
     try {
         await siapkanTabelPengaturan();
         const sekarang = moment().tz("Asia/Jakarta").format("YYYY-MM-DD HH:mm:ss");
         await connKopsas.query(
             `INSERT INTO pengaturan (kunci, nilai, user_ubah, tanggal_ubah) VALUES ?
             ON DUPLICATE KEY UPDATE nilai = VALUES(nilai), user_ubah = VALUES(user_ubah), tanggal_ubah = VALUES(tanggal_ubah)`,
-            [baris.map(([kunci, nilai]) => [kunci, nilai, userUbah ?? null, sekarang])]
+            [berubah.map(([kunci, nilai]) => [kunci, nilai, userUbah ?? null, sekarang])]
         );
         cache = null;
         res.status(200).json({ message: "Pengaturan berhasil disimpan" });

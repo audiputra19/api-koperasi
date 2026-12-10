@@ -37,6 +37,17 @@ const NAMA_STATUS_PO: Record<string, string> = { tutup: "Tutup pre order", buka:
 
 const teks = (v: unknown) => (v === undefined || v === null || v === "" ? null : String(v));
 
+// nama pengaturan yang mudah dibaca untuk keterangan log
+const NAMA_PENGATURAN: Record<string, string> = {
+    namaKoperasi: "Nama koperasi", alamat: "Alamat", telepon1: "Telepon 1", telepon2: "Telepon 2",
+    pesanStruk: "Pesan struk", ukuranStruk: "Ukuran struk", tanggalResetLimit: "Tanggal reset limit belanja",
+    metodeDefault: "Metode bawaan kasir", batasEditHari: "Batas edit & hapus transaksi", hariKedaluwarsa: "Peringatan kedaluwarsa",
+    belanjaBuka: "Buka/tutup belanja online", pesanTutup: "Pesan belanja ditutup", jamBuka: "Jam order belanja", jamTutup: "Jam order belanja",
+    hakAkses: "Hak akses", satuTabAdmin: "Satu tab Admin", daftarSatuan: "Satuan item",
+    metodeAktif: "Metode bayar kasir", metodePembelianAktif: "Metode bayar pembelian",
+    pinjamanTutup: "Buka/tutup pengajuan pinjaman", pesanTutupPinjaman: "Pesan pinjaman ditutup",
+};
+
 // mencatat aktivitas yang berhasil (status 2xx) setelah respons dikirim. Isi body (mis. password) tidak disimpan,
 // hanya nomor/kode yang diubah dan pesan dari server.
 export function catatAktivitas(req: Request, res: Response, next: NextFunction) {
@@ -62,9 +73,14 @@ export function catatAktivitas(req: Request, res: Response, next: NextFunction) 
         if (req.path === "/input-kasir" && b.idPesananPo) aksi = "Proses pesanan pre order";
         if (req.path === "/status-preorder" && typeof b.aksi === "string") aksi = NAMA_STATUS_PO[b.aksi] ?? aksi;
         if (req.path === "/status-pinjaman" && typeof b.aksi === "string") aksi = NAMA_STATUS_PINJAMAN[b.aksi] ?? aksi;
-        // pengaturan yang diubah ditulis di keterangan
-        const kunciPengaturan = req.path === "/input-pengaturan" && b.pengaturan && typeof b.pengaturan === "object"
-            ? `Bagian: ${Object.keys(b.pengaturan).join(", ")}` : null;
+        // pengaturan yang benar-benar berubah (diisi controller) ditulis di keterangan
+        const daftarBerubah: string[] = Array.isArray(res.locals.pengaturanBerubah)
+            ? res.locals.pengaturanBerubah
+            : b.pengaturan && typeof b.pengaturan === "object" ? Object.keys(b.pengaturan) : [];
+        const kunciPengaturan = req.path === "/input-pengaturan" && daftarBerubah.length > 0
+            ? `Diubah: ${[...new Set(daftarBerubah.map((k) => NAMA_PENGATURAN[k] ?? k))].join(", ")}` : null;
+        // simpan tanpa perubahan tidak dicatat
+        if (req.path === "/input-pengaturan" && daftarBerubah.length === 0) return;
 
         const pelanggan = (b.dataPelanggan ?? {}) as Record<string, unknown>;
         const supplier = (b.dataSupplier ?? {}) as Record<string, unknown>;
