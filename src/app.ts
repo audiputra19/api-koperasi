@@ -15,6 +15,7 @@ import sonRouter from "./routers/sonRoutes";
 import preOrderRouter from "./routers/preOrderRoutes";
 import pengaturanRouter from "./routers/pengaturanRoutes";
 import pinjamanRouter from "./routers/pinjamanRoutes";
+import simpananRouter from "./routers/simpananRoutes";
 import { catatAktivitas } from "./middlewares/catatAktivitas";
 
 const app = express();
@@ -44,6 +45,7 @@ app.use("/", sonRouter);
 app.use("/", preOrderRouter);
 app.use("/", pengaturanRouter);
 app.use("/", pinjamanRouter);
+app.use("/", simpananRouter);
 
 app.get("/", (req: Request, res: Response) => {
     res.send("welcome");

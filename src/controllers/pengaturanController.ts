@@ -31,6 +31,8 @@ export const PENGATURAN_BAWAAN = {
     // jenis pinjaman yang sedang ditutup sementara (dipisah koma, mis. "simpan_pinjam,kasbon"); "" = semua buka
     pinjamanTutup: "",
     pesanTutupPinjaman: "",
+    // simpanan wajib yang dipotong dari gaji tiap bulan (rupiah, sama untuk semua anggota); "" = belum diatur
+    simpananWajibBulanan: "",
 };
 
 // izin aksi bawaan per role (sama dengan HAK_AKSES_BAWAAN di frontend `lib/roleAccess.ts`). Admin selalu boleh.
@@ -164,6 +166,9 @@ export const inputPengaturanController = async (req: Request, res: Response) => 
         if (kunci === "pinjamanTutup" && nilai !== "" && nilai.split(",").some((j) => !JENIS_PINJAMAN_DIATUR.includes(j))) {
             return res.status(400).json({ message: "Jenis pinjaman tidak valid" });
         }
+        if (kunci === "simpananWajibBulanan" && nilai !== "" && !(Number.isInteger(Number(nilai)) && Number(nilai) >= 0 && Number(nilai) <= 100_000_000)) {
+            return res.status(400).json({ message: "Simpanan wajib per bulan tidak valid" });
+        }
         if (kunci === "satuTabAdmin" && !["0", "1"].includes(nilai)) return res.status(400).json({ message: "Pengaturan tab Admin tidak valid" });
         if (kunci === "daftarSatuan" && nilai.split(",").filter((s) => s.trim()).length === 0) {
             return res.status(400).json({ message: "Minimal harus ada 1 satuan" });
@@ -255,6 +260,7 @@ const NAMA_AKSI: Record<string, string> = {
     "preOrder.kelola": "mengelola pre order", "preOrder.proses": "memproses pesanan pre order",
     "preOrder.atasNama": "menginput pesanan atas nama anggota",
     "pinjaman.proses": "menyetujui / menolak pengajuan pinjaman",
+    "simpanan.kelola": "menginput, mengubah & menghapus simpanan anggota",
 };
 
 // izin aksi per role (menu Pengaturan → Hak Akses). Admin selalu boleh; role tidak dikirim (klien lama) = tidak dicek.
