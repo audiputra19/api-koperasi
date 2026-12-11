@@ -7,8 +7,8 @@ import connPayroll from "../config/db/payroll";
 import { generateNomorDokumen, tambahKolomJikaBelumAda } from "./kasirController";
 import { cekIzin, cekPinjamanBuka } from "./pengaturanController";
 
-// Pinjaman (formulir pinjaman dana koperasi), 2 jenis dengan format formulir yang sama:
-// - simpan_pinjam (No. 0001/SP/KOPSA/MM/YY): bagi hasil flat per bulan 2,5% (1-4 bln), 2,75% (5-8 bln), 3% (9-12 bln)
+// Pinjaman (formulir pinjaman dana koperasi). Simpan Pinjam (simpan_pinjam, No. ../SP/..) sudah dihapus dari sistem:
+// pengajuan baru ditolak dan data lama tidak ditampilkan (tetap ada di tabel).
 // - kredit_barang (No. 0001/KB/KOPSA/MM/YY): bagi hasil flat 2,25% per bulan
 // Bagi hasil flat = persen × jumlah pinjaman, sama setiap bulan (kolom DB tetap bernama bunga_*). Pengajuan masuk status
 // "menunggu" (pemohon masih bisa edit/batal), lalu disetujui/ditolak (izin "pinjaman.proses", Admin selalu boleh).
@@ -33,7 +33,6 @@ type AturanJenis = {
     topup: boolean; sederhana: boolean; ttdPemohon: boolean; mingguan: boolean;
 };
 export const JENIS_PINJAMAN: Record<string, AturanJenis> = {
-    simpan_pinjam: { kode: "SP", nama: "Simpan Pinjam", maksJumlah: 10_000_000, maksLama: 12, maksBerjalan: 2, topup: true, sederhana: false, ttdPemohon: true, mingguan: false },
     kredit_barang: { kode: "KB", nama: "Kredit Barang", maksJumlah: 10_000_000, maksLama: 12, maksBerjalan: 2, topup: true, sederhana: false, ttdPemohon: true, mingguan: false },
     kasbon: { kode: "KS", nama: "Kasbon Mingguan", maksJumlah: 200_000, maksLama: 1, maksBerjalan: Infinity, topup: false, sederhana: true, ttdPemohon: false, mingguan: true },
     sukarela: { kode: "SR", nama: "Sukarela", maksJumlah: 3_000_000, maksLama: 5, maksBerjalan: 1, topup: false, sederhana: true, ttdPemohon: true, mingguan: false },
@@ -47,10 +46,7 @@ const TANGGAL_POTONG = 21;
 
 export const bungaPinjaman = (jenis: string, lamaAngsuran: number) => {
     if (jenis === "kasbon" || jenis === "sukarela") return 0;
-    if (jenis === "kredit_barang") return 2.25;
-    if (lamaAngsuran <= 4) return 2.5;
-    if (lamaAngsuran <= 8) return 2.75;
-    return 3;
+    return 2.25; // kredit_barang
 }
 
 // angsuran pokok dibulatkan ke rupiah; selisih pembulatan masuk ke angsuran terakhir
@@ -238,8 +234,9 @@ export const getPinjamanController = async (req: Request, res: Response) => {
     try {
         await siapkanTabelPinjaman();
 
-        const kondisi: string[] = [];
-        const params: unknown[] = [];
+        // hanya jenis yang masih ada (data Simpan Pinjam lama disembunyikan)
+        const kondisi: string[] = [`p.jenis IN (?)`];
+        const params: unknown[] = [Object.keys(JENIS_PINJAMAN)];
         if (jenis) {
             kondisi.push(`p.jenis = ?`);
             params.push(jenis);
@@ -457,7 +454,7 @@ export const updatePinjamanController = async (req: Request, res: Response) => {
             [idPinjaman]
         );
         const lama = rows[0];
-        if (!lama) return res.status(404).json({ message: 'Pengajuan tidak ditemukan.' });
+        if (!lama || !JENIS_PINJAMAN[lama.jenis]) return res.status(404).json({ message: 'Pengajuan tidak ditemukan.' });
         if (String(lama.kd_pelanggan) !== String(kdPelanggan)) {
             return res.status(403).json({ message: 'Anda hanya bisa mengubah pengajuan sendiri.' });
         }
@@ -530,7 +527,7 @@ export const statusPinjamanController = async (req: Request, res: Response) => {
             [idPinjaman]
         );
         const data = rows[0];
-        if (!data) return res.status(404).json({ message: 'Pengajuan tidak ditemukan.' });
+        if (!data || !JENIS_PINJAMAN[data.jenis]) return res.status(404).json({ message: 'Pengajuan tidak ditemukan.' });
         if (aksi === 'batal' && kdPelanggan && String(data.kd_pelanggan) !== String(kdPelanggan)) {
             return res.status(403).json({ message: 'Anda hanya bisa membatalkan pengajuan sendiri.' });
         }
@@ -614,11 +611,11 @@ export const tanggalAccPinjamanController = async (req: Request, res: Response) 
         if (ditolak) return res.status(403).json({ message: ditolak });
 
         const [rows] = await connKopsas.query<RowDataPacket[]>(
-            `SELECT no_pinjaman, status, tanggal_proses FROM pinjaman WHERE id_pinjaman = ?`,
+            `SELECT no_pinjaman, jenis, status, tanggal_proses FROM pinjaman WHERE id_pinjaman = ?`,
             [idPinjaman]
         );
         const data = rows[0];
-        if (!data) return res.status(404).json({ message: 'Pengajuan tidak ditemukan.' });
+        if (!data || !JENIS_PINJAMAN[data.jenis]) return res.status(404).json({ message: 'Pengajuan tidak ditemukan.' });
         if (data.status !== 'disetujui') {
             return res.status(400).json({ message: `Tanggal acc hanya bisa diubah untuk pinjaman yang disetujui dan belum lunas top up.` });
         }

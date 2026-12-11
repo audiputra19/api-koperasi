@@ -28,7 +28,7 @@ export const PENGATURAN_BAWAAN = {
     // metode yang bisa dipilih: kasir 1 Tunai, 2 Kredit, 3 QRIS; pembelian 1 Tunai, 2 Transfer
     metodeAktif: "1,2,3",
     metodePembelianAktif: "1,2",
-    // jenis pinjaman yang sedang ditutup sementara (dipisah koma, mis. "simpan_pinjam,kasbon"); "" = semua buka
+    // jenis pinjaman yang sedang ditutup sementara (dipisah koma, mis. "kredit_barang,kasbon"); "" = semua buka
     pinjamanTutup: "",
     pesanTutupPinjaman: "",
     // simpanan wajib yang dipotong dari gaji tiap bulan (rupiah, sama untuk semua anggota); "" = belum diatur
@@ -46,7 +46,8 @@ const AKSI_BAWAAN: Record<string, string[]> = {
     Anggota: [],
 };
 
-const JENIS_PINJAMAN_DIATUR = ["simpan_pinjam", "kredit_barang", "kasbon", "sukarela"];
+// simpan_pinjam sudah dihapus dari sistem; sisa "simpan_pinjam" di nilai tersimpan dibuang saat disimpan
+const JENIS_PINJAMAN_DIATUR = ["kredit_barang", "kasbon", "sukarela"];
 
 export type Pengaturan = typeof PENGATURAN_BAWAAN;
 type KunciPengaturan = keyof Pengaturan;
@@ -133,7 +134,8 @@ export const inputPengaturanController = async (req: Request, res: Response) => 
 
     const baris = Object.entries(pengaturan)
         .filter(([kunci]) => DAFTAR_KUNCI.includes(kunci as KunciPengaturan))
-        .map(([kunci, nilai]) => [kunci, String(nilai ?? "").trim()] as const);
+        .map(([kunci, nilai]) => [kunci, String(nilai ?? "").trim()] as const)
+        .map(([kunci, nilai]) => [kunci, kunci === "pinjamanTutup" ? nilai.split(",").filter((j) => j && j !== "simpan_pinjam").join(",") : nilai] as const);
 
     if (baris.length === 0) {
         return res.status(400).json({ message: "Tidak ada pengaturan yang disimpan" });
