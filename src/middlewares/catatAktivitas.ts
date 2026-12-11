@@ -35,8 +35,8 @@ const DAFTAR_AKTIVITAS: Record<string, { modul: string; aksi: string }> = {
     "/delete-simpanan": { modul: "Simpanan", aksi: "Hapus simpanan" },
     "/simpan-titipan-dana": { modul: "Titipan Dana", aksi: "Simpan titipan dana" },
     "/hapus-titipan-dana": { modul: "Titipan Dana", aksi: "Hapus titipan dana" },
-    "/simpan-tagihan-pulsa": { modul: "Tagihan Pulsa", aksi: "Simpan tagihan pulsa" },
-    "/hapus-tagihan-pulsa": { modul: "Tagihan Pulsa", aksi: "Hapus tagihan pulsa" },
+    "/simpan-tagihan-pulsa": { modul: "Tagihan Pulsa", aksi: "Simpan transaksi pulsa" },
+    "/hapus-tagihan-pulsa": { modul: "Tagihan Pulsa", aksi: "Hapus transaksi pulsa" },
 };
 
 const NAMA_STATUS_PINJAMAN: Record<string, string> = { setujui: "Setujui pinjaman", tolak: "Tolak pinjaman", batal: "Batalkan pinjaman" };
@@ -53,7 +53,7 @@ const NAMA_PENGATURAN: Record<string, string> = {
     hakAkses: "Hak akses", satuTabAdmin: "Satu tab Admin", daftarSatuan: "Satuan item",
     metodeAktif: "Metode bayar kasir", metodePembelianAktif: "Metode bayar pembelian",
     pinjamanTutup: "Buka/tutup pengajuan pinjaman", pesanTutupPinjaman: "Pesan pinjaman ditutup",
-    simpananWajibBulanan: "Simpanan wajib per bulan",
+    simpananWajibBulanan: "Simpanan wajib per bulan", jenisPulsa: "Jenis tagihan pulsa",
 };
 
 // mencatat aktivitas yang berhasil (status 2xx) setelah respons dikirim. Isi body (mis. password) tidak disimpan,
@@ -93,7 +93,7 @@ export function catatAktivitas(req: Request, res: Response, next: NextFunction) 
         const pelanggan = (b.dataPelanggan ?? {}) as Record<string, unknown>;
         const supplier = (b.dataSupplier ?? {}) as Record<string, unknown>;
         const referensi = teks(b.idTransaksi) ?? teks(b.sonNumber) ?? teks(b.idOrder) ?? teks(b.idPesananPo)
-            ?? teks(b.idPesanan) ?? teks(b.idPo) ?? teks(b.idPinjaman) ?? teks(b.idSimpanan) ?? teks(b.bulan) ?? teks(b.kdItem) ?? teks(b.kode) ?? teks(b.kdSupplier) ?? teks(b.kodeSupplier);
+            ?? teks(b.idPesanan) ?? teks(b.idPo) ?? teks(b.idPinjaman) ?? teks(b.idSimpanan) ?? teks(b.idPulsa) ?? teks(b.bulan) ?? teks(b.kdItem) ?? teks(b.kode) ?? teks(b.kdSupplier) ?? teks(b.kodeSupplier);
         const pihak = teks(pelanggan.namaPelanggan) ?? teks(supplier.namaSupplier) ?? teks(b.nama) ?? teks(b.judul);
         const keterangan = [pihak, kunciPengaturan, pesan].filter(Boolean).join(" · ") || null;
 

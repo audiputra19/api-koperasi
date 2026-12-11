@@ -9,17 +9,15 @@ import { cekIzin } from "./pengaturanController";
 // Satu bulan disimpan utuh sekaligus (isi lama bulan itu diganti). Bulan yang belum disimpan memakai isi bulan
 // tersimpan terakhir sebelumnya sebagai isian awal (nilainya biasanya sama tiap bulan), tetap bisa diubah dulu.
 // Simpan/hapus = izin "titipan.kelola" (bawaan hanya Admin).
-// Tagihan pulsa (potong gaji per bulan) memakai aturan yang sama di tabel sendiri (tagihan_pulsa), izin "pulsa.kelola";
-// keterangan (no. HP / operator) boleh kosong → "Pulsa".
+// (Tagihan pulsa dulu memakai aturan ini; sejak 2026-12-11 dicatat per transaksi di tagihanPulsaController.ts.)
 
 const MAKS_JUMLAH = 1_000_000_000;
 const MAKS_BARIS = 3000;
 const FORMAT_BULAN = /^\d{4}-(0[1-9]|1[0-2])$/;
 
-type JenisPotongan = "titipan" | "pulsa";
+type JenisPotongan = "titipan";
 const JENIS: Record<JenisPotongan, { tabel: string; nama: string; izin: string; ketBawaan: string }> = {
     titipan: { tabel: "titipan_dana", nama: "Titipan dana", izin: "titipan.kelola", ketBawaan: "" },
-    pulsa: { tabel: "tagihan_pulsa", nama: "Tagihan pulsa", izin: "pulsa.kelola", ketBawaan: "Pulsa" },
 };
 
 let tabelTitipanSiap: Promise<void> | null = null;
@@ -217,6 +215,4 @@ const buatHapusController = (jenis: JenisPotongan) => async (req: Request, res: 
 export const getTitipanDanaController = buatGetController("titipan");
 export const simpanTitipanDanaController = buatSimpanController("titipan");
 export const hapusTitipanDanaController = buatHapusController("titipan");
-export const getTagihanPulsaController = buatGetController("pulsa");
-export const simpanTagihanPulsaController = buatSimpanController("pulsa");
-export const hapusTagihanPulsaController = buatHapusController("pulsa");
+

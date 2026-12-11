@@ -33,6 +33,8 @@ export const PENGATURAN_BAWAAN = {
     pesanTutupPinjaman: "",
     // simpanan wajib yang dipotong dari gaji tiap bulan (rupiah, sama untuk semua anggota); "" = belum diatur
     simpananWajibBulanan: "",
+    // pilihan jenis di Tagihan Pulsa (dipisah koma)
+    jenisPulsa: "Pulsa / Data,Token Listrik,Tag. HP,Tag. Wifi,Tag. Internet",
 };
 
 // izin aksi bawaan per role (sama dengan HAK_AKSES_BAWAAN di frontend `lib/roleAccess.ts`). Admin selalu boleh.
@@ -175,6 +177,9 @@ export const inputPengaturanController = async (req: Request, res: Response) => 
         if (kunci === "daftarSatuan" && nilai.split(",").filter((s) => s.trim()).length === 0) {
             return res.status(400).json({ message: "Minimal harus ada 1 satuan" });
         }
+        if (kunci === "jenisPulsa" && nilai.split(",").filter((s) => s.trim()).length === 0) {
+            return res.status(400).json({ message: "Minimal harus ada 1 jenis tagihan pulsa" });
+        }
         if (kunci === "metodeAktif" || kunci === "metodePembelianAktif") {
             const pilihan = kunci === "metodeAktif" ? ["1", "2", "3"] : ["1", "2"];
             const daftar = nilai.split(",");
@@ -264,7 +269,7 @@ const NAMA_AKSI: Record<string, string> = {
     "pinjaman.proses": "menyetujui / menolak pengajuan pinjaman",
     "simpanan.kelola": "menginput, mengubah & menghapus simpanan anggota",
     "titipan.kelola": "menyimpan & menghapus titipan dana",
-    "pulsa.kelola": "menyimpan & menghapus tagihan pulsa",
+    "pulsa.kelola": "mencatat, mengubah & menghapus transaksi tagihan pulsa",
 };
 
 // izin aksi per role (menu Pengaturan → Hak Akses). Admin selalu boleh; role tidak dikirim (klien lama) = tidak dicek.
