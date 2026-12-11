@@ -16,6 +16,7 @@ import preOrderRouter from "./routers/preOrderRoutes";
 import pengaturanRouter from "./routers/pengaturanRoutes";
 import pinjamanRouter from "./routers/pinjamanRoutes";
 import simpananRouter from "./routers/simpananRoutes";
+import titipanDanaRouter from "./routers/titipanDanaRoutes";
 import { catatAktivitas } from "./middlewares/catatAktivitas";
 
 const app = express();
@@ -46,6 +47,7 @@ app.use("/", preOrderRouter);
 app.use("/", pengaturanRouter);
 app.use("/", pinjamanRouter);
 app.use("/", simpananRouter);
+app.use("/", titipanDanaRouter);
 
 app.get("/", (req: Request, res: Response) => {
     res.send("welcome");

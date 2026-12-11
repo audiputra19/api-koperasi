@@ -33,6 +33,8 @@ const DAFTAR_AKTIVITAS: Record<string, { modul: string; aksi: string }> = {
     "/input-simpanan": { modul: "Simpanan", aksi: "Input simpanan" },
     "/update-simpanan": { modul: "Simpanan", aksi: "Ubah simpanan" },
     "/delete-simpanan": { modul: "Simpanan", aksi: "Hapus simpanan" },
+    "/simpan-titipan-dana": { modul: "Titipan Dana", aksi: "Simpan titipan dana" },
+    "/hapus-titipan-dana": { modul: "Titipan Dana", aksi: "Hapus titipan dana" },
 };
 
 const NAMA_STATUS_PINJAMAN: Record<string, string> = { setujui: "Setujui pinjaman", tolak: "Tolak pinjaman", batal: "Batalkan pinjaman" };
@@ -89,7 +91,7 @@ export function catatAktivitas(req: Request, res: Response, next: NextFunction) 
         const pelanggan = (b.dataPelanggan ?? {}) as Record<string, unknown>;
         const supplier = (b.dataSupplier ?? {}) as Record<string, unknown>;
         const referensi = teks(b.idTransaksi) ?? teks(b.sonNumber) ?? teks(b.idOrder) ?? teks(b.idPesananPo)
-            ?? teks(b.idPesanan) ?? teks(b.idPo) ?? teks(b.idPinjaman) ?? teks(b.idSimpanan) ?? teks(b.kdItem) ?? teks(b.kode) ?? teks(b.kdSupplier) ?? teks(b.kodeSupplier);
+            ?? teks(b.idPesanan) ?? teks(b.idPo) ?? teks(b.idPinjaman) ?? teks(b.idSimpanan) ?? teks(b.bulan) ?? teks(b.kdItem) ?? teks(b.kode) ?? teks(b.kdSupplier) ?? teks(b.kodeSupplier);
         const pihak = teks(pelanggan.namaPelanggan) ?? teks(supplier.namaSupplier) ?? teks(b.nama) ?? teks(b.judul);
         const keterangan = [pihak, kunciPengaturan, pesan].filter(Boolean).join(" · ") || null;
 
