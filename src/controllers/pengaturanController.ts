@@ -35,6 +35,11 @@ export const PENGATURAN_BAWAAN = {
     simpananWajibBulanan: "",
     // pilihan jenis di Tagihan Pulsa (dipisah koma)
     jenisPulsa: "Pulsa / Data,Token Listrik,Tag. HP,Tag. Wifi,Tag. Internet",
+    // penanda tangan laporan Rekap Tagihan Koperasi (nama kosong = garis untuk ditulis tangan)
+    ttdKoperasiNama: "",
+    ttdKoperasiJabatan: "Ka. Koperasi",
+    ttdHrdNama: "",
+    ttdHrdJabatan: "Ka. HRD",
 };
 
 // izin aksi bawaan per role (sama dengan HAK_AKSES_BAWAAN di frontend `lib/roleAccess.ts`). Admin selalu boleh.

@@ -54,6 +54,8 @@ const NAMA_PENGATURAN: Record<string, string> = {
     metodeAktif: "Metode bayar kasir", metodePembelianAktif: "Metode bayar pembelian",
     pinjamanTutup: "Buka/tutup pengajuan pinjaman", pesanTutupPinjaman: "Pesan pinjaman ditutup",
     simpananWajibBulanan: "Simpanan wajib per bulan", jenisPulsa: "Jenis tagihan pulsa",
+    ttdKoperasiNama: "Penanda tangan rekap tagihan (koperasi)", ttdKoperasiJabatan: "Penanda tangan rekap tagihan (koperasi)",
+    ttdHrdNama: "Penanda tangan rekap tagihan (HRD)", ttdHrdJabatan: "Penanda tangan rekap tagihan (HRD)",
 };
 
 // mencatat aktivitas yang berhasil (status 2xx) setelah respons dikirim. Isi body (mis. password) tidak disimpan,
