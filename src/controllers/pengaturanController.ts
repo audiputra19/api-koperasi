@@ -275,6 +275,7 @@ const NAMA_AKSI: Record<string, string> = {
     "simpanan.kelola": "menginput, mengubah & menghapus simpanan anggota",
     "titipan.kelola": "menyimpan & menghapus titipan dana",
     "pulsa.kelola": "mencatat, mengubah & menghapus transaksi tagihan pulsa",
+    "bon.kirim": "mengirim & menghapus bon koperasi di payroll",
 };
 
 // izin aksi per role (menu Pengaturan → Hak Akses). Admin selalu boleh; role tidak dikirim (klien lama) = tidak dicek.

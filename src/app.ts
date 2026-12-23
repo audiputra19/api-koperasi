@@ -17,6 +17,7 @@ import pengaturanRouter from "./routers/pengaturanRoutes";
 import pinjamanRouter from "./routers/pinjamanRoutes";
 import simpananRouter from "./routers/simpananRoutes";
 import titipanDanaRouter from "./routers/titipanDanaRoutes";
+import bonPayrollRouter from "./routers/bonPayrollRoutes";
 import { catatAktivitas } from "./middlewares/catatAktivitas";
 
 const app = express();
@@ -48,6 +49,7 @@ app.use("/", pengaturanRouter);
 app.use("/", pinjamanRouter);
 app.use("/", simpananRouter);
 app.use("/", titipanDanaRouter);
+app.use("/", bonPayrollRouter);
 
 app.get("/", (req: Request, res: Response) => {
     res.send("welcome");

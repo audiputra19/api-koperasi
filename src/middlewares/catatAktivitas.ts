@@ -37,6 +37,8 @@ const DAFTAR_AKTIVITAS: Record<string, { modul: string; aksi: string }> = {
     "/hapus-titipan-dana": { modul: "Titipan Dana", aksi: "Hapus titipan dana" },
     "/simpan-tagihan-pulsa": { modul: "Tagihan Pulsa", aksi: "Simpan transaksi pulsa" },
     "/hapus-tagihan-pulsa": { modul: "Tagihan Pulsa", aksi: "Hapus transaksi pulsa" },
+    "/kirim-bon-payroll": { modul: "Bon Koperasi", aksi: "Kirim bon ke payroll" },
+    "/hapus-bon-payroll": { modul: "Bon Koperasi", aksi: "Hapus bon di payroll" },
 };
 
 const NAMA_STATUS_PINJAMAN: Record<string, string> = { setujui: "Setujui pinjaman", tolak: "Tolak pinjaman", batal: "Batalkan pinjaman" };
