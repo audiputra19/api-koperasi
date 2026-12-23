@@ -19,6 +19,7 @@ import simpananRouter from "./routers/simpananRoutes";
 import titipanDanaRouter from "./routers/titipanDanaRoutes";
 import bonPayrollRouter from "./routers/bonPayrollRoutes";
 import { catatAktivitas } from "./middlewares/catatAktivitas";
+import { wajibLogin } from "./middlewares/authMiddleware";
 
 const app = express();
 
@@ -32,6 +33,8 @@ app.use(cors({
 }));
 
 app.use(express.json());
+// semua endpoint wajib login & sesuai izin (daftar aturan di authMiddleware)
+app.use(wajibLogin);
 // log aktivitas (siapa mengubah/menghapus apa), dilihat Admin di Pengaturan → Log Aktivitas
 app.use(catatAktivitas);
 app.use("/auth", authRouter);

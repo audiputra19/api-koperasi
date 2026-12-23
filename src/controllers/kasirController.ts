@@ -559,7 +559,7 @@ export const updateKasirController = async (req: Request, res: Response) => {
 export const getKasirController = async (req: Request, res: Response) => {
 
     try {
-        const { tglDari, tglSampai } = req.body ?? {};
+        const { tglDari, tglSampai, kdPelanggan } = req.body ?? {}; // kdPelanggan = hanya milik 1 pelanggan
         const formatTanggal = /^\d{4}-\d{2}-\d{2}$/;
 
         const now = new Date();
@@ -571,9 +571,9 @@ export const getKasirController = async (req: Request, res: Response) => {
 
         const [rows] = await connKopsas.query<RowDataPacket[]>(
             `SELECT * FROM kasir
-             WHERE tanggal >= ? AND tanggal < DATE_ADD(?, INTERVAL 1 DAY)
+             WHERE tanggal >= ? AND tanggal < DATE_ADD(?, INTERVAL 1 DAY) ${kdPelanggan ? "AND kd_pelanggan = ?" : ""}
              ORDER BY id_transaksi DESC`,
-            [dari, sampai]
+            kdPelanggan ? [dari, sampai, String(kdPelanggan)] : [dari, sampai]
         );
         const kasir = rows as Kasir[];
 
@@ -598,7 +598,7 @@ export const getKasirController = async (req: Request, res: Response) => {
 }
 
 export const getKasirDetailController = async (req: Request, res: Response) => {
-    const { idTransaksi } = req.body;
+    const { idTransaksi, kdPelanggan } = req.body; // kdPelanggan = hanya kalau transaksi milik pelanggan itu
 
     try {
         const [rows] = await connKopsas.query<RowDataPacket[]>(
@@ -624,9 +624,9 @@ export const getKasirDetailController = async (req: Request, res: Response) => {
             FROM kasir_detail
             JOIN kasir ON kasir.id_transaksi = kasir_detail.id_transaksi
             INNER JOIN items ON items.kode = kasir_detail.kd_item
-            WHERE kasir.id_transaksi = ? 
+            WHERE kasir.id_transaksi = ? ${kdPelanggan ? "AND kasir.kd_pelanggan = ?" : ""}
             ORDER BY kasir_detail.nama_item`,
-            [idTransaksi]
+            kdPelanggan ? [idTransaksi, String(kdPelanggan)] : [idTransaksi]
         );
         const kasirDetail = rows as KasirDetail[];
 

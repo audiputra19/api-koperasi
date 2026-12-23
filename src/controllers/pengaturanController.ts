@@ -231,14 +231,14 @@ const TABEL_TRANSAKSI = {
 } as const;
 
 // batas edit/hapus transaksi untuk selain Admin (menu Pengaturan → Aturan Transaksi).
-// role tidak dikirim (klien lama) = tidak dicek. Mengembalikan pesan penolakan, atau null kalau boleh.
+// role = dari token login. Mengembalikan pesan penolakan, atau null kalau boleh.
 export const cekBatasUbah = async (
     jenis: keyof typeof TABEL_TRANSAKSI,
     id: string,
     role?: string,
     tanggalBaru?: string,
 ): Promise<string | null> => {
-    if (!role || role === "Admin") return null;
+    if (role === "Admin") return null;
     const { batasEditHari } = await ambilPengaturan();
     if (batasEditHari === "") return null;
 
@@ -278,15 +278,17 @@ const NAMA_AKSI: Record<string, string> = {
     "bon.kirim": "mengirim & menghapus bon koperasi di payroll",
 };
 
-// izin aksi per role (menu Pengaturan → Hak Akses). Admin selalu boleh; role tidak dikirim (klien lama) = tidak dicek.
+// izin aksi per role (menu Pengaturan → Hak Akses). Admin selalu boleh. role = dari token login.
 // Mengembalikan pesan penolakan, atau null kalau boleh.
 export const cekIzin = async (role: string | undefined, aksi: string): Promise<string | null> => {
-    if (!role || role === "Admin") return null;
+    if (!role) return "Anda tidak punya izin untuk tindakan ini.";
+    if (role === "Admin") return null;
     const { hakAkses } = await ambilPengaturan();
     let daftar = AKSI_BAWAAN[role] ?? [];
     try {
         const data = hakAkses ? JSON.parse(hakAkses) : null;
-        if (Array.isArray(data?.[role]?.aksi)) daftar = data[role].aksi;
+        // Anggota tidak bisa diatur (selalu bawaan), sama dengan frontend
+        if (role !== "Anggota" && Array.isArray(data?.[role]?.aksi)) daftar = data[role].aksi;
     } catch {
         // JSON rusak: pakai bawaan
     }
