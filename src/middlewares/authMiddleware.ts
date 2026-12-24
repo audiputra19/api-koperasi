@@ -126,6 +126,8 @@ export const ATURAN: Record<string, Aturan> = {
     "/get-simpanan": milik(),
     "/get-saldo-simpanan": milik(),
     "/input-simpanan": izin("simpanan.kelola"),
+    "/get-simpanan-rutin": petugas,
+    "/input-simpanan-rutin": izin("simpanan.kelola"),
     "/update-simpanan": izin("simpanan.kelola"),
     "/delete-simpanan": izin("simpanan.kelola"),
     "/get-titipan-dana": milik(),
@@ -137,6 +139,9 @@ export const ATURAN: Record<string, Aturan> = {
     "/get-bon-payroll": petugas,
     "/kirim-bon-payroll": izin("bon.kirim"),
     "/hapus-bon-payroll": izin("bon.kirim"),
+    "/get-forkis": petugas,
+    "/simpan-forkis": izin("forkis.kelola"),
+    "/hapus-forkis": izin("forkis.kelola"),
 };
 
 // data user disimpan sebentar agar tiap request (Input Kasir/Pembelian) tidak menambah query.

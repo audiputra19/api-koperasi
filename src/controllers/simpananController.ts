@@ -3,7 +3,7 @@ import connKopsas from "../config/db/kopsas";
 import { RowDataPacket } from "mysql2";
 import { PoolConnection } from "mysql2/promise";
 import moment from "moment-timezone";
-import { generateNomorDokumen } from "./kasirController";
+import { generateNomorDokumen, tambahKolomJikaBelumAda } from "./kasirController";
 import { cekIzin } from "./pengaturanController";
 
 // Simpanan anggota dicatat sebagai riwayat transaksi: tiap baris = setor / tarik untuk 1 anggota & 1 jenis
@@ -11,12 +11,18 @@ import { cekIzin } from "./pengaturanController";
 // sebagai baris setor biasa dengan keterangan "Saldo awal". Satu kali input (bisa banyak anggota sekaligus,
 // mis. potongan wajib bulanan) memakai 1 nomor 0001/SMP/KOPSA/MM/YY.
 // Input/ubah/hapus = izin "simpanan.kelola" (bawaan hanya Admin).
+// Setoran rutin (wajib & sukarela): 1 baris simpanan_rutin = 1 anggota yang setor tiap bulan tanpa batas waktu. Baris
+// bulanannya (tanggal 21) dibuat otomatis di tabel simpanan sampai bulan depan. Mengubah / menghapus satu bulan berlaku
+// untuk bulan itu dan seterusnya. Setoran yang tanggalnya belum tiba tidak dihitung ke saldo.
 
 export const JENIS_SIMPANAN = ["pokok", "wajib", "sukarela"];
 const TIPE_SIMPANAN = ["setor", "tarik"];
 const NAMA_JENIS: Record<string, string> = { pokok: "Simpanan Pokok", wajib: "Simpanan Wajib", sukarela: "Simpanan Sukarela" };
 const MAKS_JUMLAH = 1_000_000_000;
 const MAKS_ANGGOTA_SEKALI = 1000;
+const JENIS_RUTIN = ["wajib", "sukarela"];
+const TANGGAL_POTONG = 21; // sama dengan angsuran pinjaman
+const NAMA_BULAN = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
 
 // tabel simpanan dibuat otomatis kalau belum ada (definisi sama dengan file SQL saldo awal)
 let tabelSimpananSiap: Promise<void> | null = null;
@@ -42,6 +48,26 @@ export const siapkanTabelSimpanan = () => {
                 INDEX idx_simpanan_nomor (no_simpanan)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
         );
+        await tambahKolomJikaBelumAda("simpanan", "id_rutin", "INT NULL");
+        // mulai/sampai/terisi = "YYYY-MM"; sampai NULL = masih berjalan, terisi = bulan terakhir yang sudah dibuatkan baris
+        await connKopsas.query(
+            `CREATE TABLE IF NOT EXISTS simpanan_rutin (
+                id_rutin INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                kd_pelanggan VARCHAR(50) NOT NULL,
+                nama VARCHAR(255) NULL,
+                jenis VARCHAR(20) NOT NULL,
+                jumlah DOUBLE NOT NULL DEFAULT 0,
+                keterangan VARCHAR(255) NULL,
+                mulai CHAR(7) NOT NULL,
+                sampai CHAR(7) NULL,
+                terisi CHAR(7) NULL,
+                user_buat VARCHAR(255) NULL,
+                tanggal_buat DATETIME NULL,
+                user_ubah VARCHAR(255) NULL,
+                tanggal_ubah DATETIME NULL,
+                INDEX idx_rutin_pelanggan (kd_pelanggan, jenis)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
+        );
     })().catch((error) => {
         tabelSimpananSiap = null;
         throw error;
@@ -50,6 +76,11 @@ export const siapkanTabelSimpanan = () => {
 }
 
 const sekarangJakarta = () => moment().tz("Asia/Jakarta").format("YYYY-MM-DD HH:mm:ss");
+// batas "sudah masuk": sampai akhir hari ini
+const akhirHariIni = () => moment().tz("Asia/Jakarta").format("YYYY-MM-DD 23:59:59");
+const bulanDari = (v: unknown) => moment.tz(String(v ?? ""), "YYYY-MM", true, "Asia/Jakarta");
+const namaBulan = (bulan: string) => `${NAMA_BULAN[Number(bulan.slice(5)) - 1]} ${bulan.slice(0, 4)}`;
+const bulanDepan = () => moment().tz("Asia/Jakarta").startOf("month").add(1, "month").format("YYYY-MM");
 const teks = (v: unknown, maks = 255) => String(v ?? "").trim().slice(0, maks);
 const formatRupiah = (n: number) => `Rp ${Math.round(n).toLocaleString("id-ID")}`;
 
@@ -71,14 +102,77 @@ const ambilLock = async (connection: PoolConnection) => {
     return Number(rowLock[0]?.dapat) === 1;
 }
 
-// saldo per anggota untuk 1 jenis (semua tanggal), kecualiId = baris yang sedang diubah/dihapus
-const saldoJenis = async (connection: PoolConnection, kodeList: string[], jenis: string, kecualiId?: number) => {
+// buat baris bulanan setoran rutin yang belum ada, sampai bulan depan (dipanggil di dalam lock + transaksi)
+const isiBarisRutin = async (connection: PoolConnection) => {
+    const target = bulanDepan();
+    const [rutin] = await connection.query<RowDataPacket[]>(
+        `SELECT * FROM simpanan_rutin WHERE sampai IS NULL AND (terisi IS NULL OR terisi < ?) ORDER BY nama, id_rutin`, [target]
+    );
+    if (rutin.length === 0) return;
+
+    const perBulan = new Map<string, RowDataPacket[]>();
+    for (const r of rutin) {
+        const bulan = r.terisi ? bulanDari(r.terisi).add(1, "month") : bulanDari(r.mulai);
+        for (; bulan.format("YYYY-MM") <= target; bulan.add(1, "month")) {
+            const kunci = bulan.format("YYYY-MM");
+            perBulan.set(kunci, [...(perBulan.get(kunci) ?? []), r]);
+        }
+    }
+    const sekarang = sekarangJakarta();
+    for (const bulan of [...perBulan.keys()].sort()) {
+        const waktu = `${bulan}-${TANGGAL_POTONG} 00:00:00`;
+        const nomor = await generateNomorDokumen(connection, "simpanan", "no_simpanan", "SMP", waktu);
+        await connection.query(
+            `INSERT INTO simpanan (no_simpanan, tanggal, kd_pelanggan, nama, jenis, tipe, jumlah, keterangan, user_buat, tanggal_buat, id_rutin) VALUES ?`,
+            [(perBulan.get(bulan) ?? []).map((r) => [
+                nomor, waktu, r.kd_pelanggan, r.nama, r.jenis, "setor", r.jumlah,
+                `${r.keterangan ? `${r.keterangan} · ` : ""}Rutin ${namaBulan(bulan)}`, r.user_buat, sekarang, r.id_rutin,
+            ])]
+        );
+    }
+    await connection.query(`UPDATE simpanan_rutin SET terisi = ? WHERE id_rutin IN (?)`, [target, rutin.map((r) => r.id_rutin)]);
+}
+
+// dipanggil sebelum membaca data: bulan baru terisi sendiri. Gagal mengisi tidak menggagalkan pembacaan.
+const siapkanBulanRutin = async () => {
+    let connection: PoolConnection | null = null;
+    let dapatLock = false;
+    try {
+        const [perlu] = await connKopsas.query<RowDataPacket[]>(
+            `SELECT 1 FROM simpanan_rutin WHERE sampai IS NULL AND (terisi IS NULL OR terisi < ?) LIMIT 1`, [bulanDepan()]
+        );
+        if (perlu.length === 0) return;
+        connection = await connKopsas.getConnection();
+        dapatLock = await ambilLock(connection);
+        if (!dapatLock) return;
+        await connection.beginTransaction();
+        await isiBarisRutin(connection);
+        await connection.commit();
+    } catch (error) {
+        await connection?.rollback().catch(() => {});
+        console.error("Isi Simpanan Rutin Error:", error);
+    } finally {
+        if (connection) {
+            if (dapatLock) await connection.query(`SELECT RELEASE_LOCK('kopsa_simpanan')`).catch(() => {});
+            connection.release();
+        }
+    }
+}
+
+// (<=> karena id_rutin setoran biasa NULL; NOT (NULL = ..) akan ikut membuang baris itu dari saldo)
+// baris yang ikut berubah saat 1 baris diubah/dihapus: setoran rutin = bulan itu dan seterusnya, lainnya = baris itu saja
+const syaratBaris = (lama: RowDataPacket): { sql: string; params: unknown[] } => lama.id_rutin
+    ? { sql: "(id_rutin <=> ? AND tanggal >= ?)", params: [lama.id_rutin, moment(lama.tanggal).tz("Asia/Jakarta").format("YYYY-MM-DD HH:mm:ss")] }
+    : { sql: "(id_simpanan = ?)", params: [lama.id_simpanan] };
+
+// saldo per anggota untuk 1 jenis (setoran yang belum tiba tidak dihitung), kecuali = baris yang sedang diubah/dihapus
+const saldoJenis = async (connection: PoolConnection, kodeList: string[], jenis: string, kecuali?: { sql: string; params: unknown[] }) => {
     const [rows] = await connection.query<RowDataPacket[]>(
         `SELECT kd_pelanggan, SUM(CASE WHEN tipe = 'tarik' THEN -jumlah ELSE jumlah END) AS saldo
         FROM simpanan
-        WHERE kd_pelanggan IN (?) AND jenis = ? ${kecualiId ? "AND id_simpanan <> ?" : ""}
+        WHERE kd_pelanggan IN (?) AND jenis = ? AND (tipe = 'tarik' OR tanggal <= ?) ${kecuali ? `AND NOT ${kecuali.sql}` : ""}
         GROUP BY kd_pelanggan`,
-        kecualiId ? [kodeList, jenis, kecualiId] : [kodeList, jenis]
+        [kodeList, jenis, akhirHariIni(), ...(kecuali?.params ?? [])]
     );
     return new Map(rows.map((r) => [String(r.kd_pelanggan), Number(r.saldo ?? 0)]));
 }
@@ -97,6 +191,7 @@ const ubahKeKlien = (row: RowDataPacket) => ({
     tanggalBuat: row.tanggal_buat ?? null,
     userUbah: row.user_ubah ?? null,
     tanggalUbah: row.tanggal_ubah ?? null,
+    idRutin: row.id_rutin ?? null,
 });
 
 // body { kdPelanggan?, tglDari?, tglSampai? } — riwayat transaksi, terbaru di atas (maks 5000)
@@ -106,6 +201,7 @@ export const getSimpananController = async (req: Request, res: Response) => {
 
     try {
         await siapkanTabelSimpanan();
+        await siapkanBulanRutin();
         const kondisi: string[] = [];
         const params: unknown[] = [];
         if (kdPelanggan) {
@@ -138,6 +234,7 @@ export const getSaldoSimpananController = async (req: Request, res: Response) =>
 
     try {
         await siapkanTabelSimpanan();
+        await siapkanBulanRutin();
         const [rows] = await connKopsas.query<RowDataPacket[]>(
             `SELECT kd_pelanggan,
                 SUBSTRING_INDEX(GROUP_CONCAT(nama ORDER BY id_simpanan DESC SEPARATOR '\\n'), '\\n', 1) AS nama,
@@ -146,10 +243,10 @@ export const getSaldoSimpananController = async (req: Request, res: Response) =>
                 SUM(CASE WHEN jenis = 'sukarela' THEN (CASE WHEN tipe = 'tarik' THEN -jumlah ELSE jumlah END) ELSE 0 END) AS sukarela,
                 MAX(tanggal) AS terakhir
             FROM simpanan
-            ${kdPelanggan ? "WHERE kd_pelanggan = ?" : ""}
+            WHERE tanggal <= ? ${kdPelanggan ? "AND kd_pelanggan = ?" : ""}
             GROUP BY kd_pelanggan
             ORDER BY nama`,
-            kdPelanggan ? [String(kdPelanggan)] : []
+            kdPelanggan ? [akhirHariIni(), String(kdPelanggan)] : [akhirHariIni()]
         );
         res.status(200).json(rows.map((r) => {
             const pokok = Number(r.pokok ?? 0);
@@ -169,6 +266,114 @@ export const getSaldoSimpananController = async (req: Request, res: Response) =>
     }
 }
 
+// body { bulan: "YYYY-MM" } — daftar setoran rutin bulan itu (urut nama) + anggota yang rutinnya masih berjalan
+export const getSimpananRutinController = async (req: Request, res: Response) => {
+    const bulan = bulanDari(req.body?.bulan);
+    if (!bulan.isValid()) return res.status(400).json({ message: "Bulan tidak valid." });
+
+    try {
+        await siapkanTabelSimpanan();
+        await siapkanBulanRutin();
+        const [[rows], [aktif]] = await Promise.all([
+            connKopsas.query<RowDataPacket[]>(
+                `SELECT s.*, r.mulai AS rutin_mulai FROM simpanan s
+                JOIN simpanan_rutin r ON r.id_rutin = s.id_rutin
+                WHERE s.tanggal >= ? AND s.tanggal < ?
+                ORDER BY s.nama, s.jenis`,
+                [bulan.format("YYYY-MM-01"), bulan.clone().add(1, "month").format("YYYY-MM-01")]
+            ),
+            connKopsas.query<RowDataPacket[]>(`SELECT kd_pelanggan, jenis FROM simpanan_rutin WHERE sampai IS NULL`),
+        ]);
+        res.status(200).json({
+            bulan: bulan.format("YYYY-MM"),
+            data: rows.map((r) => ({ ...ubahKeKlien(r), rutinMulai: r.rutin_mulai })),
+            aktif: aktif.map((r) => ({ kdPelanggan: String(r.kd_pelanggan), jenis: r.jenis })),
+        });
+    } catch (error) {
+        console.error("Get Simpanan Rutin Error:", error);
+        res.status(400).json({ message: "Terjadi kesalahan pada server" });
+    }
+}
+
+// body { jenis: wajib|sukarela, mulaiBulan: "YYYY-MM", keterangan, items: [{ kdPelanggan, nama, jumlah }], userBuat, role }
+// jumlah = setoran per bulan, berlanjut otomatis tiap bulan sampai dihapus
+export const inputSimpananRutinController = async (req: Request, res: Response) => {
+    const { jenis, mulaiBulan, keterangan, items, userBuat, role } = req.body ?? {};
+
+    if (!JENIS_RUTIN.includes(jenis)) return res.status(400).json({ message: "Setoran rutin hanya untuk Simpanan Wajib & Sukarela." });
+    const mulai = bulanDari(mulaiBulan).isValid() ? String(mulaiBulan) : "";
+    if (!mulai) return res.status(400).json({ message: "Pilih bulan mulai." });
+    if (mulai < sekarangJakarta().slice(0, 7) || mulai > bulanDepan()) return res.status(400).json({ message: "Mulai setoran rutin hanya bulan ini atau bulan depan." });
+    const { daftar, salah } = bacaItems(items);
+    if (salah) return res.status(400).json({ message: salah });
+
+    let connection: PoolConnection | null = null;
+    let dapatLock = false;
+    try {
+        await siapkanTabelSimpanan();
+        const ditolak = await cekIzin(role, "simpanan.kelola");
+        if (ditolak) return res.status(403).json({ message: ditolak });
+
+        connection = await connKopsas.getConnection();
+        dapatLock = await ambilLock(connection);
+        if (!dapatLock) return res.status(503).json({ message: "Server sedang sibuk, silakan coba lagi." });
+
+        // satu anggota hanya punya 1 setoran rutin per jenis di bulan yang sama
+        const [ada] = await connection.query<RowDataPacket[]>(
+            `SELECT kd_pelanggan, nama, jumlah, mulai, tanggal_buat >= ? AS baru FROM simpanan_rutin
+            WHERE jenis = ? AND kd_pelanggan IN (?) AND (sampai IS NULL OR sampai >= ?)`,
+            [moment().tz("Asia/Jakarta").subtract(1, "minute").format("YYYY-MM-DD HH:mm:ss"), jenis, [...daftar.keys()], mulai]
+        );
+        // anti dobel: input yang sama dikirim ulang dalam 1 menit
+        if (ada.length === daftar.size && ada.every((r) => Number(r.baru) === 1 && r.mulai === mulai && Number(r.jumlah) === daftar.get(String(r.kd_pelanggan))?.jumlah)) {
+            return res.status(200).json({ message: `Setoran rutin ${NAMA_JENIS[jenis]} sudah tersimpan.` });
+        }
+        if (ada.length > 0) {
+            const nama = ada.slice(0, 3).map((r) => r.nama || r.kd_pelanggan).join(", ");
+            return res.status(400).json({ message: `${nama}${ada.length > 3 ? ` dan ${ada.length - 3} lainnya` : ""} sudah punya setoran rutin ${NAMA_JENIS[jenis]}. Ubah nominalnya di tab Setoran Rutin.` });
+        }
+
+        await connection.beginTransaction();
+        const sekarang = sekarangJakarta();
+        await connection.query(
+            `INSERT INTO simpanan_rutin (kd_pelanggan, nama, jenis, jumlah, keterangan, mulai, user_buat, tanggal_buat) VALUES ?`,
+            [[...daftar.values()].map((d) => [d.kode, d.nama || null, jenis, d.jumlah, teks(keterangan, 200) || null, mulai, teks(userBuat) || null, sekarang])]
+        );
+        await isiBarisRutin(connection);
+        await connection.commit();
+
+        const pertama = [...daftar.values()][0];
+        res.status(200).json({
+            message: `Setoran rutin ${NAMA_JENIS[jenis]} ${daftar.size === 1 ? pertama.nama || pertama.kode : `${daftar.size} anggota`} mulai ${namaBulan(mulai)} tersimpan.`,
+        });
+    } catch (error) {
+        await connection?.rollback().catch(() => {});
+        console.error("Input Simpanan Rutin Error:", error);
+        res.status(400).json({ message: "Terjadi kesalahan pada server" });
+    } finally {
+        if (connection) {
+            if (dapatLock) await connection.query(`SELECT RELEASE_LOCK('kopsa_simpanan')`).catch(() => {});
+            connection.release();
+        }
+    }
+}
+
+// anggota & jumlah dari form; satu anggota hanya sekali per input
+const bacaItems = (items: unknown): { daftar: Map<string, { kode: string; nama: string; jumlah: number }>; salah?: string } => {
+    const daftar = new Map<string, { kode: string; nama: string; jumlah: number }>();
+    if (!Array.isArray(items) || items.length === 0) return { daftar, salah: "Pilih minimal 1 anggota." };
+    if (items.length > MAKS_ANGGOTA_SEKALI) return { daftar, salah: `Maksimal ${MAKS_ANGGOTA_SEKALI} anggota sekali simpan.` };
+    for (const item of items) {
+        const kode = teks(item?.kdPelanggan, 50);
+        const jumlah = jumlahValid(item?.jumlah);
+        if (!kode) return { daftar, salah: "Kode anggota wajib diisi." };
+        if (!jumlah) return { daftar, salah: `Jumlah untuk ${teks(item?.nama) || kode} harus lebih dari 0.` };
+        if (daftar.has(kode)) return { daftar, salah: `${teks(item?.nama) || kode} tercantum lebih dari sekali.` };
+        daftar.set(kode, { kode, nama: teks(item?.nama), jumlah });
+    }
+    return { daftar };
+}
+
 // body { tanggal, jenis, tipe, keterangan, items: [{ kdPelanggan, nama, jumlah }], userBuat, role }
 export const inputSimpananController = async (req: Request, res: Response) => {
     const { tanggal, jenis, tipe, keterangan, items, userBuat, role } = req.body ?? {};
@@ -177,19 +382,8 @@ export const inputSimpananController = async (req: Request, res: Response) => {
     if (!TIPE_SIMPANAN.includes(tipe)) return res.status(400).json({ message: "Pilih setor atau tarik." });
     const waktu = tanggalDari(tanggal);
     if (!waktu) return res.status(400).json({ message: "Tanggal tidak valid." });
-    if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ message: "Pilih minimal 1 anggota." });
-    if (items.length > MAKS_ANGGOTA_SEKALI) return res.status(400).json({ message: `Maksimal ${MAKS_ANGGOTA_SEKALI} anggota sekali simpan.` });
-
-    // satu anggota hanya sekali per input
-    const daftar = new Map<string, { kode: string; nama: string; jumlah: number }>();
-    for (const item of items) {
-        const kode = teks(item?.kdPelanggan, 50);
-        const jumlah = jumlahValid(item?.jumlah);
-        if (!kode) return res.status(400).json({ message: "Kode anggota wajib diisi." });
-        if (!jumlah) return res.status(400).json({ message: `Jumlah untuk ${teks(item?.nama) || kode} harus lebih dari 0.` });
-        if (daftar.has(kode)) return res.status(400).json({ message: `${teks(item?.nama) || kode} tercantum lebih dari sekali.` });
-        daftar.set(kode, { kode, nama: teks(item?.nama), jumlah });
-    }
+    const { daftar, salah } = bacaItems(items);
+    if (salah) return res.status(400).json({ message: salah });
 
     let connection: PoolConnection | null = null;
     let dapatLock = false;
@@ -206,7 +400,7 @@ export const inputSimpananController = async (req: Request, res: Response) => {
         // anti dobel: input yang sama (jenis, tipe, tanggal, jumlah anggota, total) dalam 1 menit terakhir
         const [rowsSama] = await connection.query<RowDataPacket[]>(
             `SELECT no_simpanan FROM simpanan
-            WHERE jenis = ? AND tipe = ? AND DATE(tanggal) = DATE(?) AND tanggal_buat >= ?
+            WHERE jenis = ? AND tipe = ? AND DATE(tanggal) = DATE(?) AND id_rutin IS NULL AND tanggal_buat >= ?
             GROUP BY no_simpanan
             HAVING COUNT(*) = ? AND SUM(jumlah) = ?
             ORDER BY MAX(id_simpanan) DESC LIMIT 1`,
@@ -255,7 +449,8 @@ export const inputSimpananController = async (req: Request, res: Response) => {
     }
 }
 
-// body { idSimpanan, tanggal, jumlah, keterangan, userUbah, role } — ubah 1 baris (anggota, jenis & tipe tetap)
+// body { idSimpanan, tanggal, jumlah, keterangan, userUbah, role } — ubah 1 baris (anggota, jenis & tipe tetap).
+// Setoran rutin: hanya jumlah yang berubah, untuk bulan itu dan seterusnya.
 export const updateSimpananController = async (req: Request, res: Response) => {
     const { idSimpanan, tanggal, jumlah, keterangan, userUbah, role } = req.body ?? {};
     if (!idSimpanan) return res.status(400).json({ message: "Data simpanan tidak valid." });
@@ -281,10 +476,22 @@ export const updateSimpananController = async (req: Request, res: Response) => {
         if (!lama) return res.status(404).json({ message: "Data simpanan tidak ditemukan." });
 
         // saldo setelah diubah tidak boleh minus
-        const saldo = (await saldoJenis(connection, [String(lama.kd_pelanggan)], lama.jenis, Number(idSimpanan))).get(String(lama.kd_pelanggan)) ?? 0;
-        const saldoBaru = saldo + (lama.tipe === "tarik" ? -nilai : nilai);
+        const saldo = (await saldoJenis(connection, [String(lama.kd_pelanggan)], lama.jenis, syaratBaris(lama))).get(String(lama.kd_pelanggan)) ?? 0;
+        const syarat = syaratBaris(lama);
+        const [[masuk]] = await connection.query<RowDataPacket[]>(`SELECT COUNT(*) AS n FROM simpanan WHERE ${syarat.sql} AND tanggal <= ?`, [...syarat.params, akhirHariIni()]);
+        const kali = lama.id_rutin ? Number(masuk.n) : String(tanggal) <= akhirHariIni().slice(0, 10) ? 1 : 0;
+        const saldoBaru = saldo + (lama.tipe === "tarik" ? -nilai : nilai * kali);
         if (saldoBaru < 0) {
             return res.status(400).json({ message: `Saldo ${NAMA_JENIS[lama.jenis]} ${lama.nama || lama.kd_pelanggan} akan minus (${formatRupiah(saldoBaru)}).` });
+        }
+
+        if (lama.id_rutin) {
+            const mulai = moment(lama.tanggal).tz("Asia/Jakarta").format("YYYY-MM");
+            await connection.beginTransaction();
+            await connection.query(`UPDATE simpanan SET jumlah = ?, user_ubah = ?, tanggal_ubah = ? WHERE ${syarat.sql}`, [nilai, teks(userUbah) || null, sekarangJakarta(), ...syarat.params]);
+            await connection.query(`UPDATE simpanan_rutin SET jumlah = ?, user_ubah = ?, tanggal_ubah = ? WHERE id_rutin = ?`, [nilai, teks(userUbah) || null, sekarangJakarta(), lama.id_rutin]);
+            await connection.commit();
+            return res.status(200).json({ message: `Setoran rutin ${lama.nama || lama.kd_pelanggan} menjadi ${formatRupiah(nilai)} mulai ${namaBulan(mulai)}.` });
         }
 
         // jam lama dipertahankan, hanya tanggal yang diganti
@@ -295,6 +502,7 @@ export const updateSimpananController = async (req: Request, res: Response) => {
         );
         res.status(200).json({ message: `Simpanan ${lama.no_simpanan} (${lama.nama || lama.kd_pelanggan}) berhasil diubah.` });
     } catch (error) {
+        await connection?.rollback().catch(() => {});
         console.error("Update Simpanan Error:", error);
         res.status(400).json({ message: "Terjadi kesalahan pada server" });
     } finally {
@@ -305,7 +513,7 @@ export const updateSimpananController = async (req: Request, res: Response) => {
     }
 }
 
-// body { idSimpanan, role }
+// body { idSimpanan, role } — setoran rutin: bulan itu dan seterusnya ikut terhapus, bulan sebelumnya tetap
 export const deleteSimpananController = async (req: Request, res: Response) => {
     const { idSimpanan, role } = req.body ?? {};
     if (!idSimpanan) return res.status(400).json({ message: "Data simpanan tidak valid." });
@@ -327,15 +535,27 @@ export const deleteSimpananController = async (req: Request, res: Response) => {
 
         // menghapus setoran tidak boleh membuat saldo minus (sudah ada penarikan sesudahnya)
         if (lama.tipe === "setor") {
-            const saldo = (await saldoJenis(connection, [String(lama.kd_pelanggan)], lama.jenis, Number(idSimpanan))).get(String(lama.kd_pelanggan)) ?? 0;
+            const saldo = (await saldoJenis(connection, [String(lama.kd_pelanggan)], lama.jenis, syaratBaris(lama))).get(String(lama.kd_pelanggan)) ?? 0;
             if (saldo < 0) {
                 return res.status(400).json({ message: `Setoran tidak bisa dihapus: saldo ${NAMA_JENIS[lama.jenis]} ${lama.nama || lama.kd_pelanggan} akan minus. Hapus penarikannya dulu.` });
             }
         }
 
+        if (lama.id_rutin) {
+            const syarat = syaratBaris(lama);
+            const bulan = moment(lama.tanggal).tz("Asia/Jakarta").format("YYYY-MM");
+            await connection.beginTransaction();
+            await connection.query(`DELETE FROM simpanan WHERE ${syarat.sql}`, syarat.params);
+            await connection.query(`UPDATE simpanan_rutin SET sampai = ? WHERE id_rutin = ?`, [bulanDari(bulan).subtract(1, "month").format("YYYY-MM"), lama.id_rutin]);
+            await connection.query(`DELETE FROM simpanan_rutin WHERE id_rutin = ? AND sampai < mulai`, [lama.id_rutin]);
+            await connection.commit();
+            return res.status(200).json({ message: `Setoran rutin ${NAMA_JENIS[lama.jenis]} ${lama.nama || lama.kd_pelanggan} dihapus mulai ${namaBulan(bulan)}.` });
+        }
+
         await connection.query(`DELETE FROM simpanan WHERE id_simpanan = ?`, [idSimpanan]);
         res.status(200).json({ message: `Simpanan ${lama.no_simpanan} (${lama.nama || lama.kd_pelanggan}) berhasil dihapus.` });
     } catch (error) {
+        await connection?.rollback().catch(() => {});
         console.error("Delete Simpanan Error:", error);
         res.status(400).json({ message: "Terjadi kesalahan pada server" });
     } finally {

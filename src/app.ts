@@ -18,6 +18,7 @@ import pinjamanRouter from "./routers/pinjamanRoutes";
 import simpananRouter from "./routers/simpananRoutes";
 import titipanDanaRouter from "./routers/titipanDanaRoutes";
 import bonPayrollRouter from "./routers/bonPayrollRoutes";
+import forkisRouter from "./routers/forkisRoutes";
 import { catatAktivitas } from "./middlewares/catatAktivitas";
 import { wajibLogin } from "./middlewares/authMiddleware";
 
@@ -53,6 +54,7 @@ app.use("/", pinjamanRouter);
 app.use("/", simpananRouter);
 app.use("/", titipanDanaRouter);
 app.use("/", bonPayrollRouter);
+app.use("/", forkisRouter);
 
 app.get("/", (req: Request, res: Response) => {
     res.send("welcome");

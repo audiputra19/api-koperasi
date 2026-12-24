@@ -31,6 +31,7 @@ const DAFTAR_AKTIVITAS: Record<string, { modul: string; aksi: string }> = {
     "/update-pinjaman": { modul: "Pinjaman", aksi: "Ubah pengajuan pinjaman" },
     "/tanggal-acc-pinjaman": { modul: "Pinjaman", aksi: "Ubah tanggal acc pinjaman" },
     "/input-simpanan": { modul: "Simpanan", aksi: "Input simpanan" },
+    "/input-simpanan-rutin": { modul: "Simpanan", aksi: "Input setoran rutin" },
     "/update-simpanan": { modul: "Simpanan", aksi: "Ubah simpanan" },
     "/delete-simpanan": { modul: "Simpanan", aksi: "Hapus simpanan" },
     "/simpan-titipan-dana": { modul: "Titipan Dana", aksi: "Simpan titipan dana" },
@@ -39,6 +40,8 @@ const DAFTAR_AKTIVITAS: Record<string, { modul: string; aksi: string }> = {
     "/hapus-tagihan-pulsa": { modul: "Tagihan Pulsa", aksi: "Hapus transaksi pulsa" },
     "/kirim-bon-payroll": { modul: "Bon Koperasi", aksi: "Kirim bon ke payroll" },
     "/hapus-bon-payroll": { modul: "Bon Koperasi", aksi: "Hapus bon di payroll" },
+    "/simpan-forkis": { modul: "Forkis", aksi: "Simpan potongan Forkis" },
+    "/hapus-forkis": { modul: "Forkis", aksi: "Hapus potongan Forkis" },
 };
 
 const NAMA_STATUS_PINJAMAN: Record<string, string> = { setujui: "Setujui pinjaman", tolak: "Tolak pinjaman", batal: "Batalkan pinjaman" };
