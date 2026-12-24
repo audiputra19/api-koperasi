@@ -345,14 +345,15 @@ const cekAturanPinjaman = async (
 }
 
 // jumlah & lama angsuran sesuai aturan jenis (pengajuan, edit, dan perubahan saat acc)
-const cekJumlahLama = (jenis: string, isiJumlah: unknown, isiLama: unknown): { error: string } | { jumlah: number; lamaAngsuran: number } => {
+// maksJumlah: pengganti batas jenis (edit kasbon oleh petugas = tanpa batas)
+const cekJumlahLama = (jenis: string, isiJumlah: unknown, isiLama: unknown, maksJumlah = JENIS_PINJAMAN[jenis].maksJumlah): { error: string } | { jumlah: number; lamaAngsuran: number } => {
     const aturan = JENIS_PINJAMAN[jenis];
     const jumlah = Math.round(Number(isiJumlah));
     // kasbon selalu 1x angsuran
     const lamaAngsuran = aturan.maksLama === 1 ? 1 : Number(isiLama);
     if (!Number.isFinite(jumlah) || jumlah <= 0) return { error: 'Jumlah pinjaman tidak valid.' };
-    if (jumlah > aturan.maksJumlah) {
-        return { error: `Maksimal ${aturan.nama} Rp ${aturan.maksJumlah.toLocaleString("id-ID")}.` };
+    if (jumlah > maksJumlah) {
+        return { error: `Maksimal ${aturan.nama} Rp ${maksJumlah.toLocaleString("id-ID")}.` };
     }
     if (!Number.isInteger(lamaAngsuran) || lamaAngsuran < 1 || lamaAngsuran > aturan.maksLama) {
         return { error: `Lama angsuran 1 - ${aturan.maksLama} bulan.` };
@@ -361,9 +362,9 @@ const cekJumlahLama = (jenis: string, isiJumlah: unknown, isiLama: unknown): { e
 }
 
 // data pemohon & angka pinjaman yang sama dipakai input dan edit
-const siapkanPengajuan = async (body: Record<string, unknown>, jenis: string) => {
+const siapkanPengajuan = async (body: Record<string, unknown>, jenis: string, maksJumlah?: number) => {
     const aturan = JENIS_PINJAMAN[jenis];
-    const angka = cekJumlahLama(jenis, body.jumlah, body.lamaAngsuran);
+    const angka = cekJumlahLama(jenis, body.jumlah, body.lamaAngsuran, maksJumlah);
     if ('error' in angka) return angka;
     const { jumlah, lamaAngsuran } = angka;
     const adaTtd = ttdValid(body.ttdPengaju);
@@ -493,7 +494,10 @@ export const updatePinjamanController = async (req: Request, res: Response) => {
             return res.status(400).json({ message: `Pengajuan ${lama.no_pinjaman} sudah diproses, tidak bisa diubah.` });
         }
 
-        const data = await siapkanPengajuan({ ...body, kdPelanggan: pemilik }, lama.jenis);
+        // kasbon: petugas bebas mengubah nominal; pemilik boleh mempertahankan nominal yang sudah diubah petugas
+        const maksJumlah = kelolaKasbon ? Infinity
+            : JENIS_PINJAMAN[lama.jenis].mingguan ? Math.max(JENIS_PINJAMAN[lama.jenis].maksJumlah, Number(lama.jumlah)) : undefined;
+        const data = await siapkanPengajuan({ ...body, kdPelanggan: pemilik }, lama.jenis, maksJumlah);
         if ('error' in data) return res.status(400).json({ message: data.error });
         if (JENIS_PINJAMAN[lama.jenis].mingguan) {
             const lewatBatas = await cekBatasKasbon(role, data.jumlah, Number(lama.jumlah));
