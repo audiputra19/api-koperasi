@@ -461,7 +461,8 @@ export const inputPinjamanController = async (req: CustomRequest, res: Response)
     }
 }
 
-// edit pengajuan oleh pemohon sendiri selama masih menunggu (kasbon: juga petugas dengan izin kasbon.kelola). body { idPinjaman, kdPelanggan, jumlah, lamaAngsuran,
+// edit pengajuan oleh pemohon sendiri selama masih menunggu (kasbon: juga petugas dengan izin
+// kasbon.kelola, termasuk yang sudah disetujui; status & tanggal acc tetap). body { idPinjaman, kdPelanggan, jumlah, lamaAngsuran,
 // keterangan, idTopup?, statusKaryawan?, divisi?, tahunMasuk?, ttdPengaju }. Bagi hasil dihitung ulang.
 export const updatePinjamanController = async (req: Request, res: Response) => {
     const body = req.body ?? {};
@@ -484,10 +485,11 @@ export const updatePinjamanController = async (req: Request, res: Response) => {
         if (!lama || !JENIS_PINJAMAN[lama.jenis]) return res.status(404).json({ message: 'Pengajuan tidak ditemukan.' });
         const pemilik = String(lama.kd_pelanggan);
         const milikOrangLain = pemilik !== String(kdPelanggan);
-        if (milikOrangLain && (!JENIS_PINJAMAN[lama.jenis].mingguan || (await cekIzin(role, 'kasbon.kelola')))) {
+        const kelolaKasbon = JENIS_PINJAMAN[lama.jenis].mingguan && !(await cekIzin(role, 'kasbon.kelola'));
+        if (milikOrangLain && !kelolaKasbon) {
             return res.status(403).json({ message: 'Anda hanya bisa mengubah pengajuan sendiri.' });
         }
-        if (lama.status !== 'menunggu') {
+        if (lama.status !== 'menunggu' && !(kelolaKasbon && lama.status === 'disetujui')) {
             return res.status(400).json({ message: `Pengajuan ${lama.no_pinjaman} sudah diproses, tidak bisa diubah.` });
         }
 
@@ -507,12 +509,12 @@ export const updatePinjamanController = async (req: Request, res: Response) => {
             `UPDATE pinjaman SET status_karyawan = ?, divisi = ?, tahun_masuk = ?, jumlah = ?, lama_angsuran = ?,
                 bunga_persen = ?, angsuran_pokok = ?, bunga_per_bulan = ?, angsuran_per_bulan = ?, total_bunga = ?, total_bayar = ?,
                 keterangan = ?, ttd_pengaju = ?, tanggal_ubah = ?, id_topup = ?, sisa_pokok_topup = ?, diterima = ?
-            WHERE id_pinjaman = ? AND status = 'menunggu'`,
+            WHERE id_pinjaman = ? AND status = ?`,
             [
                 data.statusKaryawan, data.divisi, data.tahunMasuk, data.jumlah, data.lamaAngsuran,
                 hitung.bungaPersen, hitung.angsuranPokok, hitung.bungaPerBulan, hitung.angsuranPerBulan, hitung.totalBunga, hitung.totalBayar,
                 teks(keterangan, 1000) || null, data.ttdPengaju, sekarangJakarta(),
-                data.idTopup, aturan.sisaPokokTopup, data.jumlah - aturan.sisaPokokTopup, idPinjaman,
+                data.idTopup, aturan.sisaPokokTopup, data.jumlah - aturan.sisaPokokTopup, idPinjaman, lama.status,
             ]
         );
         if (hasil.affectedRows === 0) {
