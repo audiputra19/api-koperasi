@@ -55,6 +55,7 @@ const NAMA_PENGATURAN: Record<string, string> = {
     hakAkses: "Hak akses", satuTabAdmin: "Satu tab Admin", daftarSatuan: "Satuan item",
     metodeAktif: "Metode bayar kasir", metodePembelianAktif: "Metode bayar pembelian",
     pinjamanTutup: "Buka/tutup pengajuan pinjaman", pesanTutupPinjaman: "Pesan pinjaman ditutup",
+    batasKasbonAnggota: "Batas kasbon yang diajukan anggota sendiri",
     simpananWajibBulanan: "Simpanan wajib per bulan", jenisPulsa: "Jenis tagihan pulsa",
     ttdKoperasiNama: "Penanda tangan rekap tagihan (koperasi)", ttdKoperasiJabatan: "Penanda tangan rekap tagihan (koperasi)",
     ttdHrdNama: "Penanda tangan rekap tagihan (HRD)", ttdHrdJabatan: "Penanda tangan rekap tagihan (HRD)",

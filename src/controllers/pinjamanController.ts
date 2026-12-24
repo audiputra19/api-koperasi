@@ -1,11 +1,12 @@
 import { Request, Response } from "express";
+import { CustomRequest } from "../types/customRequest";
 import connKopsas from "../config/db/kopsas";
 import { ResultSetHeader, RowDataPacket } from "mysql2";
 import { PoolConnection } from "mysql2/promise";
 import moment from "moment-timezone";
 import connPayroll from "../config/db/payroll";
 import { generateNomorDokumen, tambahKolomJikaBelumAda } from "./kasirController";
-import { cekIzin, cekPinjamanBuka } from "./pengaturanController";
+import { cekBatasKasbon, cekIzin, cekPinjamanBuka } from "./pengaturanController";
 
 // Pinjaman (formulir pinjaman dana koperasi). Simpan Pinjam (simpan_pinjam, No. ../SP/..) sudah dihapus dari sistem:
 // pengajuan baru ditolak dan data lama tidak ditampilkan (tetap ada di tabel).
@@ -50,8 +51,9 @@ export const bungaPinjaman = (jenis: string, lamaAngsuran: number) => {
 }
 
 // angsuran pokok dibulatkan ke rupiah; selisih pembulatan masuk ke angsuran terakhir
-export const hitungPinjaman = (jenis: string, jumlah: number, lamaAngsuran: number) => {
-    const bungaPersen = bungaPinjaman(jenis, lamaAngsuran);
+// bungaTersimpan: diubah saat acc tetap memakai persen bagi hasil saat diajukan
+export const hitungPinjaman = (jenis: string, jumlah: number, lamaAngsuran: number, bungaTersimpan?: number) => {
+    const bungaPersen = bungaTersimpan ?? bungaPinjaman(jenis, lamaAngsuran);
     const angsuranPokok = Math.round(jumlah / lamaAngsuran);
     const bungaPerBulan = Math.round(jumlah * bungaPersen / 100);
     const totalBunga = bungaPerBulan * lamaAngsuran;
@@ -342,12 +344,12 @@ const cekAturanPinjaman = async (
     return { sisaPokokTopup: progres.sisaPokok };
 }
 
-// data pemohon & angka pinjaman yang sama dipakai input dan edit
-const siapkanPengajuan = async (body: Record<string, unknown>, jenis: string) => {
+// jumlah & lama angsuran sesuai aturan jenis (pengajuan, edit, dan perubahan saat acc)
+const cekJumlahLama = (jenis: string, isiJumlah: unknown, isiLama: unknown): { error: string } | { jumlah: number; lamaAngsuran: number } => {
     const aturan = JENIS_PINJAMAN[jenis];
-    const jumlah = Math.round(Number(body.jumlah));
+    const jumlah = Math.round(Number(isiJumlah));
     // kasbon selalu 1x angsuran
-    const lamaAngsuran = aturan.maksLama === 1 ? 1 : Number(body.lamaAngsuran);
+    const lamaAngsuran = aturan.maksLama === 1 ? 1 : Number(isiLama);
     if (!Number.isFinite(jumlah) || jumlah <= 0) return { error: 'Jumlah pinjaman tidak valid.' };
     if (jumlah > aturan.maksJumlah) {
         return { error: `Maksimal ${aturan.nama} Rp ${aturan.maksJumlah.toLocaleString("id-ID")}.` };
@@ -355,6 +357,15 @@ const siapkanPengajuan = async (body: Record<string, unknown>, jenis: string) =>
     if (!Number.isInteger(lamaAngsuran) || lamaAngsuran < 1 || lamaAngsuran > aturan.maksLama) {
         return { error: `Lama angsuran 1 - ${aturan.maksLama} bulan.` };
     }
+    return { jumlah, lamaAngsuran };
+}
+
+// data pemohon & angka pinjaman yang sama dipakai input dan edit
+const siapkanPengajuan = async (body: Record<string, unknown>, jenis: string) => {
+    const aturan = JENIS_PINJAMAN[jenis];
+    const angka = cekJumlahLama(jenis, body.jumlah, body.lamaAngsuran);
+    if ('error' in angka) return angka;
+    const { jumlah, lamaAngsuran } = angka;
     const adaTtd = ttdValid(body.ttdPengaju);
     if (!adaTtd && aturan.ttdPemohon) return { error: 'Tanda tangan pemohon wajib diisi.' };
 
@@ -370,13 +381,15 @@ const siapkanPengajuan = async (body: Record<string, unknown>, jenis: string) =>
     return { jumlah, lamaAngsuran, statusKaryawan, divisi, tahunMasuk, idTopup, ttdPengaju: adaTtd ? String(body.ttdPengaju) : null };
 }
 
-export const inputPinjamanController = async (req: Request, res: Response) => {
+// kasbon bisa diinput petugas (izin kasbon.kelola, dicek authMiddleware) atas nama anggota: kdPelanggan = anggota itu
+export const inputPinjamanController = async (req: CustomRequest, res: Response) => {
     const body = req.body ?? {};
-    const { jenis, kdPelanggan, nama, keterangan, userBuat, role } = body;
+    const { jenis, kdPelanggan, keterangan, userBuat, role } = body;
+    const atasNama = !!req.user && String(kdPelanggan) !== req.user.id;
 
     const infoJenis = JENIS_PINJAMAN[jenis];
     if (!infoJenis) return res.status(400).json({ message: 'Jenis pinjaman tidak valid.' });
-    if (!kdPelanggan || !teks(nama)) return res.status(400).json({ message: 'Data pemohon tidak lengkap.' });
+    if (!kdPelanggan || (!atasNama && !teks(body.nama))) return res.status(400).json({ message: 'Data pemohon tidak lengkap.' });
     const pesanTutup = await cekPinjamanBuka(jenis, infoJenis.nama);
     if (pesanTutup) return res.status(400).json({ message: pesanTutup });
 
@@ -386,6 +399,20 @@ export const inputPinjamanController = async (req: Request, res: Response) => {
         const data = await siapkanPengajuan(body, jenis);
         if ('error' in data) return res.status(400).json({ message: data.error });
         const { jumlah, lamaAngsuran } = data;
+        if (infoJenis.mingguan) {
+            const lewatBatas = await cekBatasKasbon(role, jumlah);
+            if (lewatBatas) return res.status(400).json({ message: lewatBatas });
+        }
+        // atas nama anggota: nama dari data karyawan, bukan dari klien
+        if (atasNama) {
+            const [rowsKaryawan] = await connPayroll.query<RowDataPacket[]>(
+                `SELECT NM_LKP AS nama FROM payroll_new.dt_karyawan WHERE ID_KAR = ? AND OFF <> '1'`,
+                [kdPelanggan]
+            );
+            if (!teks(rowsKaryawan[0]?.nama)) return res.status(400).json({ message: 'Anggota tidak ditemukan di data karyawan.' });
+            body.nama = teks(rowsKaryawan[0].nama);
+        }
+        const nama = body.nama;
 
         await siapkanTabelPinjaman();
         connection = await connKopsas.getConnection();
@@ -424,7 +451,7 @@ export const inputPinjamanController = async (req: Request, res: Response) => {
             ]
         );
 
-        res.status(200).json({ message: `Pengajuan ${infoJenis.nama} berhasil dikirim (No. ${noPinjaman}).`, noPinjaman });
+        res.status(200).json({ message: `Pengajuan ${infoJenis.nama}${atasNama ? ` atas nama ${nama}` : ''} berhasil dikirim (No. ${noPinjaman}).`, noPinjaman });
     } catch (error) {
         console.error("Input Pinjaman Error:", error);
         res.status(500).json({ message: 'Terjadi kesalahan pada server' });
@@ -434,11 +461,11 @@ export const inputPinjamanController = async (req: Request, res: Response) => {
     }
 }
 
-// edit pengajuan oleh pemohon sendiri selama masih menunggu. body { idPinjaman, kdPelanggan, jumlah, lamaAngsuran,
+// edit pengajuan oleh pemohon sendiri selama masih menunggu (kasbon: juga petugas dengan izin kasbon.kelola). body { idPinjaman, kdPelanggan, jumlah, lamaAngsuran,
 // keterangan, idTopup?, statusKaryawan?, divisi?, tahunMasuk?, ttdPengaju }. Bagi hasil dihitung ulang.
 export const updatePinjamanController = async (req: Request, res: Response) => {
     const body = req.body ?? {};
-    const { idPinjaman, kdPelanggan, keterangan } = body;
+    const { idPinjaman, kdPelanggan, keterangan, role } = body;
     if (!idPinjaman || !kdPelanggan) return res.status(400).json({ message: 'Permintaan tidak valid.' });
 
     let connection: PoolConnection | null = null;
@@ -450,22 +477,28 @@ export const updatePinjamanController = async (req: Request, res: Response) => {
         if (!dapatLock) return res.status(503).json({ message: 'Server sedang sibuk, silakan coba lagi.' });
 
         const [rows] = await connection.query<RowDataPacket[]>(
-            `SELECT no_pinjaman, jenis, status, kd_pelanggan FROM pinjaman WHERE id_pinjaman = ?`,
+            `SELECT no_pinjaman, jenis, status, kd_pelanggan, nama, jumlah FROM pinjaman WHERE id_pinjaman = ?`,
             [idPinjaman]
         );
         const lama = rows[0];
         if (!lama || !JENIS_PINJAMAN[lama.jenis]) return res.status(404).json({ message: 'Pengajuan tidak ditemukan.' });
-        if (String(lama.kd_pelanggan) !== String(kdPelanggan)) {
+        const pemilik = String(lama.kd_pelanggan);
+        const milikOrangLain = pemilik !== String(kdPelanggan);
+        if (milikOrangLain && (!JENIS_PINJAMAN[lama.jenis].mingguan || (await cekIzin(role, 'kasbon.kelola')))) {
             return res.status(403).json({ message: 'Anda hanya bisa mengubah pengajuan sendiri.' });
         }
         if (lama.status !== 'menunggu') {
             return res.status(400).json({ message: `Pengajuan ${lama.no_pinjaman} sudah diproses, tidak bisa diubah.` });
         }
 
-        const data = await siapkanPengajuan(body, lama.jenis);
+        const data = await siapkanPengajuan({ ...body, kdPelanggan: pemilik }, lama.jenis);
         if ('error' in data) return res.status(400).json({ message: data.error });
+        if (JENIS_PINJAMAN[lama.jenis].mingguan) {
+            const lewatBatas = await cekBatasKasbon(role, data.jumlah, Number(lama.jumlah));
+            if (lewatBatas) return res.status(400).json({ message: lewatBatas });
+        }
         const aturan = await cekAturanPinjaman(connection, {
-            kdPelanggan: String(kdPelanggan), jenis: lama.jenis, jumlah: data.jumlah, idTopup: data.idTopup, kecualiId: Number(idPinjaman),
+            kdPelanggan: pemilik, jenis: lama.jenis, jumlah: data.jumlah, idTopup: data.idTopup, kecualiId: Number(idPinjaman),
         });
         if ('error' in aturan) return res.status(400).json({ message: aturan.error });
         const hitung = hitungPinjaman(lama.jenis, data.jumlah, data.lamaAngsuran);
@@ -486,7 +519,7 @@ export const updatePinjamanController = async (req: Request, res: Response) => {
             return res.status(400).json({ message: `Pengajuan ${lama.no_pinjaman} sudah diproses, tidak bisa diubah.` });
         }
 
-        res.status(200).json({ message: `Pengajuan ${lama.no_pinjaman} berhasil diubah.` });
+        res.status(200).json({ message: `Pengajuan ${lama.no_pinjaman}${milikOrangLain ? ` atas nama ${lama.nama}` : ''} berhasil diubah${Number(lama.jumlah) !== data.jumlah ? ` (Rp ${Number(lama.jumlah).toLocaleString("id-ID")} menjadi Rp ${data.jumlah.toLocaleString("id-ID")})` : ''}.` });
     } catch (error) {
         console.error("Update Pinjaman Error:", error);
         res.status(500).json({ message: 'Terjadi kesalahan pada server' });
@@ -496,12 +529,13 @@ export const updatePinjamanController = async (req: Request, res: Response) => {
     }
 }
 
-// body { idPinjaman, aksi: setujui | tolak | batal, catatan?, userProses, role, kdPelanggan?, ttdPenyetuju?, tanggalAcc? }
+// body { idPinjaman, aksi: setujui | tolak | batal, catatan?, userProses, role, kdPelanggan?, ttdPenyetuju?, tanggalAcc?, jumlah?, lamaAngsuran? }
 // setujui/tolak butuh izin "pinjaman.proses" (setujui wajib tanda tangan penyetuju; tanggalAcc "YYYY-MM-DD", kosong = hari ini).
+// jumlah & lamaAngsuran (hanya setujui, kosong = sesuai pengajuan): diubah penyetuju, angka pengajuan awal ditulis di catatan.
 // batal: kdPelanggan dikirim = pemohon membatalkan miliknya sendiri.
 // Setujui pengajuan top up: sisa pokok pinjaman lama dihitung pada tanggal acc, pinjaman lama jadi "lunas".
 export const statusPinjamanController = async (req: Request, res: Response) => {
-    const { idPinjaman, aksi, catatan, userProses, role, kdPelanggan, ttdPenyetuju, tanggalAcc } = req.body ?? {};
+    const { idPinjaman, aksi, catatan, userProses, role, kdPelanggan, ttdPenyetuju, tanggalAcc, jumlah, lamaAngsuran } = req.body ?? {};
     const statusBaru: Record<string, string> = { setujui: 'disetujui', tolak: 'ditolak', batal: 'batal' };
 
     if (!idPinjaman || !statusBaru[aksi]) return res.status(400).json({ message: 'Permintaan tidak valid.' });
@@ -523,7 +557,7 @@ export const statusPinjamanController = async (req: Request, res: Response) => {
         if (!dapatLock) return res.status(503).json({ message: 'Server sedang sibuk, silakan coba lagi.' });
 
         const [rows] = await connection.query<RowDataPacket[]>(
-            `SELECT no_pinjaman, jenis, status, kd_pelanggan, jumlah, id_topup FROM pinjaman WHERE id_pinjaman = ?`,
+            `SELECT no_pinjaman, jenis, status, kd_pelanggan, jumlah, lama_angsuran, bunga_persen, id_topup FROM pinjaman WHERE id_pinjaman = ?`,
             [idPinjaman]
         );
         const data = rows[0];
@@ -540,6 +574,19 @@ export const statusPinjamanController = async (req: Request, res: Response) => {
             return res.status(400).json({ message: 'Tanda tangan penyetuju wajib diisi.' });
         }
 
+        // jumlah & lama angsuran yang disetujui
+        const jumlahAwal = Number(data.jumlah);
+        const lamaAwal = Number(data.lama_angsuran);
+        let acc = { jumlah: jumlahAwal, lamaAngsuran: lamaAwal };
+        if (aksi === 'setujui' && (jumlah !== undefined || lamaAngsuran !== undefined)) {
+            const angka = cekJumlahLama(data.jenis, jumlah ?? jumlahAwal, lamaAngsuran ?? lamaAwal);
+            if ('error' in angka) return res.status(400).json({ message: angka.error });
+            acc = angka;
+        }
+        const diubah = acc.jumlah !== jumlahAwal || acc.lamaAngsuran !== lamaAwal;
+        const hitung = hitungPinjaman(data.jenis, acc.jumlah, acc.lamaAngsuran, Number(data.bunga_persen));
+        const catatanUbah = diubah ? `Pengajuan awal Rp ${jumlahAwal.toLocaleString("id-ID")}, ${lamaAwal} bulan` : '';
+
         // top up: sisa pokok pinjaman lama pada tanggal acc
         let sisaPokokTopup: number | null = null;
         let noLama: string | null = null;
@@ -553,7 +600,7 @@ export const statusPinjamanController = async (req: Request, res: Response) => {
                 return res.status(400).json({ message: 'Pinjaman lama yang di-top up sudah tidak berjalan. Minta pemohon mengedit pengajuan.' });
             }
             const progres = progresPinjaman(lama, moment.tz(tanggalProses, "YYYY-MM-DD HH:mm:ss", "Asia/Jakarta"));
-            if (progres.sisaPokok >= Number(data.jumlah)) {
+            if (progres.sisaPokok >= acc.jumlah) {
                 return res.status(400).json({ message: `Sisa pokok pinjaman lama (Rp ${progres.sisaPokok.toLocaleString("id-ID")}) tidak lebih kecil dari pinjaman baru.` });
             }
             sisaPokokTopup = progres.sisaPokok;
@@ -563,12 +610,18 @@ export const statusPinjamanController = async (req: Request, res: Response) => {
         await connection.beginTransaction();
         const [hasil] = await connection.query<ResultSetHeader>(
             `UPDATE pinjaman SET status = ?, user_proses = ?, tanggal_proses = ?, catatan_proses = ?, ttd_penyetuju = ?
-                ${sisaPokokTopup !== null ? ', sisa_pokok_topup = ?, diterima = jumlah - ?' : ''}
+                ${diubah ? ', jumlah = ?, lama_angsuran = ?, angsuran_pokok = ?, bunga_per_bulan = ?, angsuran_per_bulan = ?, total_bunga = ?, total_bayar = ?' : ''}
+                ${sisaPokokTopup !== null ? ', sisa_pokok_topup = ?' : ''}
+                ${diubah || sisaPokokTopup !== null ? ', diterima = ?' : ''}
             WHERE id_pinjaman = ? AND status = 'menunggu'`,
             [
-                statusBaru[aksi], teks(userProses) || null, tanggalProses, teks(catatan) || null,
+                statusBaru[aksi], teks(userProses) || null, tanggalProses, teks([catatanUbah, teks(catatan)].filter(Boolean).join(' · ')) || null,
                 aksi === 'setujui' && adaTtdPenyetuju ? ttdPenyetuju : null,
-                ...(sisaPokokTopup !== null ? [sisaPokokTopup, sisaPokokTopup] : []),
+                ...(diubah ? [
+                    acc.jumlah, acc.lamaAngsuran, hitung.angsuranPokok, hitung.bungaPerBulan, hitung.angsuranPerBulan, hitung.totalBunga, hitung.totalBayar,
+                ] : []),
+                ...(sisaPokokTopup !== null ? [sisaPokokTopup] : []),
+                ...(diubah || sisaPokokTopup !== null ? [acc.jumlah - (sisaPokokTopup ?? 0)] : []),
                 idPinjaman,
             ]
         );
@@ -586,7 +639,7 @@ export const statusPinjamanController = async (req: Request, res: Response) => {
 
         const pesan: Record<string, string> = { setujui: 'disetujui', tolak: 'ditolak', batal: 'dibatalkan' };
         res.status(200).json({
-            message: `Pengajuan ${data.no_pinjaman} ${pesan[aksi]}.${noLama ? ` Pinjaman ${noLama} dilunasi dengan top up.` : ''}`,
+            message: `Pengajuan ${data.no_pinjaman} ${pesan[aksi]}${diubah ? ` sebesar Rp ${acc.jumlah.toLocaleString("id-ID")}, ${acc.lamaAngsuran} bulan (diajukan Rp ${jumlahAwal.toLocaleString("id-ID")}, ${lamaAwal} bulan)` : ''}.${noLama ? ` Pinjaman ${noLama} dilunasi dengan top up.` : ''}`,
         });
     } catch (error) {
         await connection?.rollback().catch(() => {});

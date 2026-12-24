@@ -112,9 +112,12 @@ export const ATURAN: Record<string, Aturan> = {
     "/get-pinjaman": milik(),
     "/get-data-karyawan": milik("kode"),
     "/input-pinjaman": (u, b) => {
+        // kasbon atas nama anggota lain (nama diambil controller dari data karyawan)
+        if (b.jenis === "kasbon" && b.kdPelanggan && String(b.kdPelanggan) !== u.id) return cekIzin(u.role, "kasbon.kelola");
         b.nama = u.nama;
         return atasNamaSendiri(u, b);
     },
+    // pengajuan milik orang lain: hanya kasbon dengan izin kasbon.kelola (dicek controller dari data tersimpan)
     "/update-pinjaman": atasNamaSendiri,
     "/status-pinjaman": (u, b) => (b.aksi === "batal" ? izinAtauMilik("pinjaman.proses")(u, b) : cekIzin(u.role, "pinjaman.proses")),
     "/tanggal-acc-pinjaman": izin("pinjaman.proses"),

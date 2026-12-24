@@ -31,6 +31,8 @@ export const PENGATURAN_BAWAAN = {
     // jenis pinjaman yang sedang ditutup sementara (dipisah koma, mis. "kredit_barang,kasbon"); "" = semua buka
     pinjamanTutup: "",
     pesanTutupPinjaman: "",
+    // kasbon di atas nilai ini tidak bisa diajukan anggota sendiri, harus lewat petugas (izin kasbon.kelola); "" = tanpa batas
+    batasKasbonAnggota: "100000",
     // simpanan wajib yang dipotong dari gaji tiap bulan (rupiah, sama untuk semua anggota); "" = belum diatur
     simpananWajibBulanan: "",
     // pilihan jenis di Tagihan Pulsa (dipisah koma)
@@ -178,6 +180,9 @@ export const inputPengaturanController = async (req: Request, res: Response) => 
         if (kunci === "simpananWajibBulanan" && nilai !== "" && !(Number.isInteger(Number(nilai)) && Number(nilai) >= 0 && Number(nilai) <= 100_000_000)) {
             return res.status(400).json({ message: "Simpanan wajib per bulan tidak valid" });
         }
+        if (kunci === "batasKasbonAnggota" && nilai !== "" && !(Number.isInteger(Number(nilai)) && Number(nilai) >= 1 && Number(nilai) <= 100_000_000)) {
+            return res.status(400).json({ message: "Batas kasbon anggota tidak valid" });
+        }
         if (kunci === "satuTabAdmin" && !["0", "1"].includes(nilai)) return res.status(400).json({ message: "Pengaturan tab Admin tidak valid" });
         if (kunci === "daftarSatuan" && nilai.split(",").filter((s) => s.trim()).length === 0) {
             return res.status(400).json({ message: "Minimal harus ada 1 satuan" });
@@ -271,6 +276,7 @@ const NAMA_AKSI: Record<string, string> = {
     "son.edit": "mengubah SON", "son.hapus": "menghapus SON",
     "preOrder.kelola": "mengelola pre order", "preOrder.proses": "memproses pesanan pre order",
     "preOrder.atasNama": "menginput pesanan atas nama anggota",
+    "kasbon.kelola": "menginput kasbon atas nama anggota & mengubah kasbon anggota",
     "pinjaman.proses": "menyetujui / menolak pengajuan pinjaman",
     "simpanan.kelola": "menginput, mengubah & menghapus simpanan anggota",
     "titipan.kelola": "menyimpan & menghapus titipan dana",
@@ -359,4 +365,13 @@ export const cekPinjamanBuka = async (jenis: string, namaJenis: string): Promise
     const p = await ambilPengaturan();
     if (!p.pinjamanTutup.split(",").includes(jenis)) return null;
     return p.pesanTutupPinjaman || `Pengajuan ${namaJenis} sedang ditutup sementara.`;
+};
+
+// kasbon di atas batas harus lewat petugas (izin kasbon.kelola). jumlahLama = pengajuan yang sedang diedit
+// (nominal dari petugas boleh dipertahankan / diturunkan pemiliknya).
+export const cekBatasKasbon = async (role: string | undefined, jumlah: number, jumlahLama = 0): Promise<string | null> => {
+    const batas = Number((await ambilPengaturan()).batasKasbonAnggota) || 0;
+    if (!batas || jumlah <= batas || jumlah <= jumlahLama) return null;
+    if (!(await cekIzin(role, "kasbon.kelola"))) return null;
+    return `Kasbon di atas Rp ${batas.toLocaleString("id-ID")} silakan hubungi petugas koperasi.`;
 };
